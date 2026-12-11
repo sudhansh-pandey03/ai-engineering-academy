@@ -1,0 +1,140 @@
+---
+title: "Vector Indexing"
+description: "How approximate nearest-neighbour indexes make search fast."
+phase: "phase-04"
+order: 10
+duration: 20
+objectives:
+  - "Explain exact vs approximate nearest-neighbour search"
+  - "Describe how an HNSW index works and its tuning parameters"
+  - "Measure recall of the index against your brute-force baseline"
+milestone: "Searchable knowledge"
+---
+
+<What>
+
+You will learn how vector databases search millions of vectors in milliseconds using **approximate nearest-neighbour (ANN)** indexes, specifically **HNSW**, which Chroma uses. You'll tune its settings and expose semantic search through a `GET /search` endpoint.
+
+</What>
+
+<Why>
+
+Brute force compares the query with every vector: fine for a thousand chunks, too slow for millions. ANN indexes trade a tiny amount of accuracy for enormous speed. Understanding that trade lets you tune it, and measure it, rather than treating the database as magic.
+
+</Why>
+
+<Analogy title="Finding a house with motorways and side streets">
+
+To reach an address, you don't drive down every street. You take the motorway to the right region, main roads to the right neighbourhood, then side streets to the door. HNSW builds the same layered network for vectors: sparse long-distance links at the top, dense local links at the bottom. Occasionally a shortcut misses the very closest house, but you get almost there, very fast.
+
+</Analogy>
+
+<Technical>
+
+- **Exact (brute-force) search** checks every vector: perfect results, linear cost.
+- **Approximate search** finds most of the true nearest neighbours in a fraction of the time. Quality is measured as **recall@k**: the share of the true top-k results that the index returned.
+- **HNSW (Hierarchical Navigable Small World)** connects each vector to its nearest neighbours in a multi-layer graph, and searches greedily from the top layer down.
+- Tuning parameters (set at collection creation in Chroma, via `hnsw:` metadata keys):
+  - `M`: links per node. More links give better recall, but use more memory.
+  - `construction_ef`: search breadth while building. Higher means a better graph and slower indexing.
+  - `search_ef`: search breadth while querying. Higher means better recall and slower queries.
+- Defaults are good for most applications. Tune only when measurements show a recall or latency problem.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Vector Store** is complete: persistent, filtered, cosine-scored and indexed. A search endpoint makes it usable from outside, completing this phase's milestone.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/vector_store.py (change)"
+  code={String.raw`        self.collection = self.client.get_or_create_collection(
+            name=name,
+            metadata={
+                "hnsw:space": "cosine",
+                "hnsw:M": 16,
+                "hnsw:construction_ef": 100,
+                "hnsw:search_ef": 50,
+                "embedding_model": settings.embedding_model,
+            },
+        )`}
+  steps={[
+    { lines: "4", text: "The cosine metric from the Similarity Metrics lesson." },
+    { lines: "5", text: "M: each vector keeps up to 16 neighbour links, a common default balancing memory and recall." },
+    { lines: "6-7", text: "Build-time and query-time search breadth. Raising search_ef is the first lever if recall is too low." },
+    { lines: "8", text: "The embedding model is still recorded alongside the index settings." }
+  ]}
+/>
+
+Expose semantic search as an endpoint:
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/main.py (addition)"
+  code={String.raw`from fastapi import Query
+
+from app.embeddings import embed_query
+from app.vector_store import VectorStore
+
+store = VectorStore()
+
+
+@app.get("/search")
+def search(
+    q: str = Query(min_length=3, max_length=500),
+    k: int = Query(default=5, ge=1, le=20),
+    document_id: str | None = None,
+) -> list[dict]:
+    where = {"document_id": document_id} if document_id else None
+    return store.search(embed_query(q), k=k, where=where)`}
+  steps={[
+    { lines: "6", text: "One store instance for the process, created at import time. In Phase 8 you'll move this into the lifespan handler." },
+    { lines: "9-14", text: "A plain def, not async def: embedding is CPU-bound work, so FastAPI runs it in a worker thread instead of blocking the event loop. Query parameters are validated: a length range for q and a bounded k." },
+    { lines: "15-16", text: "Optional scoping to a single document, then embed the question and search." }
+  ]}
+/>
+
+<Callout type="note">The index parameters only apply when the collection is created. Delete `data/chroma` and re-index after changing them.</Callout>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add the HNSW settings, delete `data/chroma`, and re-index.
+2. Add `GET /search` and try `/search?q=holiday allowance` in the interactive docs.
+3. Measure recall: for ten questions, compare the store's top-5 ids with brute-force `top_k()` over all stored embeddings. On a small dataset, expect 100%.
+4. Commit and push. Phase 4 is complete.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Tuning index parameters without measuring.", fix: "Measure recall and latency against a brute-force baseline first." },
+    { mistake: "Assuming approximate search is always exact.", fix: "Recall can drop below 100%; measure it on your data." },
+    { mistake: "Changing index settings on an existing collection.", fix: "They apply at creation; rebuild the collection." },
+    { mistake: "Worrying about index tuning with a few thousand chunks.", fix: "Defaults (or even brute force) are fine at small scale." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What does recall@5 measure for an ANN index?", options: ["Query speed", "The share of the true top-5 neighbours that the index returned", "Memory usage", "Embedding quality"], answer: 1, explain: "Recall compares approximate results to exact ones." },
+    { q: "Which HNSW setting do you raise first to improve recall at query time?", options: ["M", "search_ef", "The embedding dimension", "n_results"], answer: 1, explain: "search_ef widens the search at query time without rebuilding." },
+    { q: "Why use approximate search at all?", options: ["It's more accurate", "It's dramatically faster at large scale, for a small loss in recall", "It needs no memory", "It's required by Chroma"], answer: 1, explain: "ANN trades a little recall for big speed gains." }
+  ]}
+/>
+
+<Integration>
+
+**Milestone reached: Searchable knowledge.** Text is chunked, embedded locally, stored with metadata in an indexed vector database, and searchable by meaning via `GET /search`. In Phase 5 you'll connect search to generation: **Retrieval-Augmented Generation**.
+
+</Integration>

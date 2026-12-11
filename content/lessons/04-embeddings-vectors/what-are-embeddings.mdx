@@ -1,0 +1,129 @@
+---
+title: "What are Embeddings?"
+description: "Turning meaning into coordinates a computer can compare."
+phase: "phase-04"
+order: 1
+duration: 20
+objectives:
+  - "Explain embeddings as vectors that place similar meanings close together"
+  - "Know why keyword search misses paraphrases and embeddings don't"
+  - "Generate embeddings locally with an open-source model"
+milestone: "Searchable knowledge"
+---
+
+<What>
+
+You will learn what an **embedding** is (a list of numbers that represents the meaning of a text) and create `app/embeddings.py`, which turns any list of strings into vectors using a small open-source model that runs on your machine.
+
+</What>
+
+<Why>
+
+An employee asks "How much holiday do I get?" but the handbook says "annual leave entitlement". Keyword search finds nothing; an embedding search finds the right paragraph, because both phrases mean the same thing. Embeddings are what make your assistant's knowledge searchable by meaning, the core of RAG in Phase 5.
+
+</Why>
+
+<Analogy title="A map of meaning">
+
+Imagine placing every sentence on a giant map where distance means difference in meaning. "Holiday allowance" and "annual leave" end up in the same neighbourhood; "server outage" is across town. An embedding is a sentence's coordinates on that map. Real maps have two coordinates; embedding maps have hundreds, but the idea is the same: nearby means similar.
+
+</Analogy>
+
+<Technical>
+
+- An **embedding model** maps text to a fixed-length vector, such as 384 or 1024 floating-point numbers, regardless of text length.
+- Models are trained so that texts with similar meaning produce vectors that point in similar directions.
+- Embedding models are **different from generation models**: they don't write text, they encode it. They're much smaller and cheaper.
+- Anthropic doesn't offer its own embedding model, so the assistant uses a separate one. You'll use **sentence-transformers** with `all-MiniLM-L6-v2`: open-source, free, runs on a CPU and produces 384-dimensional vectors. Hosted embedding APIs are an alternative.
+- Embed documents **once** at ingestion and store the vectors; embed each **question** at query time.
+- The first run downloads the model (about 90 MB) from Hugging Face; later runs use the local cache.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+A new component: the **Embedder**. Both ingestion (documents) and retrieval (questions) will use it, and they must use the same model.
+
+</Architecture>
+
+<CodeSection>
+
+Install it and pin it: `pip install sentence-transformers==3.3.1`, then add the line to `requirements.txt`.
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/embeddings.py"
+  code={String.raw`from functools import lru_cache
+
+from sentence_transformers import SentenceTransformer
+
+MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+
+
+@lru_cache
+def get_model() -> SentenceTransformer:
+    return SentenceTransformer(MODEL_NAME)
+
+
+def embed_texts(texts: list[str]) -> list[list[float]]:
+    """Return one embedding vector per input text."""
+    if not texts:
+        return []
+    vectors = get_model().encode(texts)
+    return vectors.tolist()`}
+  steps={[
+    { lines: "5", text: "The model name. The next lessons move it into settings; for now a constant keeps the example small." },
+    { lines: "8-10", text: "Loading a model takes a second or two and a few hundred MB of memory, so load it once and cache it." },
+    { lines: "13-16", text: "One function, list in, list out. Batching many texts in one call is much faster than one at a time." },
+    { lines: "17-18", text: "encode() returns a NumPy array of shape (number of texts, 384). tolist() gives plain Python lists that are easy to store and send as JSON." }
+  ]}
+/>
+
+<Code
+  filename="Try it in a Python shell"
+  code={String.raw`>>> from app.embeddings import embed_texts
+>>> vectors = embed_texts(["How much holiday do I get?", "Annual leave entitlement"])
+>>> len(vectors), len(vectors[0])
+(2, 384)
+>>> vectors[0][:4]
+[-0.0213, 0.0541, 0.0112, -0.0387]   # your numbers will differ slightly`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Install and pin `sentence-transformers`, then create `app/embeddings.py`.
+2. Embed five sentences: two about leave, two about laptops, one about lunch. Print each vector's length and first values.
+3. Notice that individual numbers mean nothing on their own. Comparing vectors is what matters (lesson 3).
+4. Commit: `git commit -m "Add local embedding model"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Expecting each number in a vector to mean something readable.", fix: "Meaning lives in the relationships between vectors, not in individual dimensions." },
+    { mistake: "Loading the embedding model on every request.", fix: "Load it once and reuse it." },
+    { mistake: "Embedding texts one at a time in a loop.", fix: "Pass a list; batching is far faster." },
+    { mistake: "Using a chat model to 'embed' text.", fix: "Use a dedicated embedding model, which is smaller, faster and designed for it." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What is an embedding?", options: ["A compressed copy of the text", "A vector of numbers representing the text's meaning", "A list of keywords", "A token count"], answer: 1, explain: "Embeddings encode meaning as positions in a high-dimensional space." },
+    { q: "Why can embeddings match 'holiday' with 'annual leave'?", options: ["They share letters", "Similar meanings map to nearby vectors", "A synonym list is built in", "They can't"], answer: 1, explain: "Embedding models learn semantic similarity from data." },
+    { q: "How long is an all-MiniLM-L6-v2 vector for a one-word input?", options: ["1", "It depends on the text length", "384", "4096"], answer: 2, explain: "Embedding size is fixed by the model, whatever the input length." }
+  ]}
+/>
+
+<Integration>
+
+The **Embedder** exists: `embed_texts()` turns any text into a 384-dimensional vector locally, for free. Next you'll see how this dense representation differs from older ways of turning text into numbers.
+
+</Integration>

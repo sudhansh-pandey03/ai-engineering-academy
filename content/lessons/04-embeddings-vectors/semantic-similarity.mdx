@@ -1,0 +1,130 @@
+---
+title: "Semantic Similarity"
+description: "Measure how close two meanings are."
+phase: "phase-04"
+order: 3
+duration: 20
+objectives:
+  - "Compute cosine similarity between two vectors"
+  - "Rank documents by similarity to a query (top-k search)"
+  - "Interpret similarity scores carefully"
+milestone: "Searchable knowledge"
+---
+
+<What>
+
+You will write `app/similarity.py` with `cosine_similarity()` and `top_k()`: a tiny, complete semantic search engine in about twenty lines. It's what a vector database does, before any of the optimisations.
+
+</What>
+
+<Why>
+
+Every retrieval step in your assistant reduces to "which stored vectors are closest to this question's vector?" Writing it yourself demystifies vector databases, gives you a correct baseline to test them against, and teaches you how to read the scores.
+
+</Why>
+
+<Analogy title="Pointing in the same direction">
+
+Two people point towards places they'd like to visit. If their arms point in nearly the same direction, their tastes are similar, however long their arms are. Cosine similarity measures the angle between two arrows and ignores their length: 1 means the same direction, 0 means unrelated.
+
+</Analogy>
+
+<Technical>
+
+- **Cosine similarity** = dot(a, b) / (|a| × |b|). It ranges from −1 to 1; with typical text embeddings, most scores fall between about 0 and 1.
+- For **normalised** vectors (length 1), cosine similarity equals the **dot product**.
+- **Top-k search**: score the query against every stored vector, sort, keep the best k. This brute-force approach is exact but scales linearly. Fine for thousands of chunks; vector indexes (lesson 10) handle millions.
+- **Scores are relative.** A 0.45 can be the best match for one model and mediocre for another. Compare rankings, and set thresholds only after looking at real data.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+`app/similarity.py` supports the **Embedder**: it's the reference implementation you'll use to verify the vector store's results.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/similarity.py"
+  code={String.raw`import math
+
+
+def cosine_similarity(a: list[float], b: list[float]) -> float:
+    if len(a) != len(b):
+        raise ValueError("Vectors must have the same number of dimensions")
+    dot = sum(x * y for x, y in zip(a, b))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(y * y for y in b))
+    if norm_a == 0 or norm_b == 0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+def top_k(query: list[float], vectors: list[list[float]], k: int = 3) -> list[tuple[int, float]]:
+    """Return (index, score) pairs for the k most similar vectors, best first."""
+    scored = [(i, cosine_similarity(query, v)) for i, v in enumerate(vectors)]
+    scored.sort(key=lambda pair: pair[1], reverse=True)
+    return scored[:k]`}
+  steps={[
+    { lines: "5-6", text: "Vectors from different models (different dimensions) can't be compared. Fail loudly." },
+    { lines: "7-9", text: "The dot product and the length (norm) of each vector." },
+    { lines: "10-12", text: "Guard against zero vectors, then divide. For normalised vectors both norms are 1, so this is just the dot product." },
+    { lines: "15-19", text: "Brute-force search: score every vector, sort descending, keep the first k. Returning indices lets callers look up the original texts." }
+  ]}
+/>
+
+<Code
+  filename="Try it"
+  code={String.raw`from app.embeddings import embed_query, embed_texts
+from app.similarity import top_k
+
+notes = [
+    "Employees receive 25 days of annual leave per year.",
+    "Reset your laptop password at it.example.com.",
+    "The office canteen opens at 12:00.",
+]
+vectors = embed_texts(notes)
+for index, score in top_k(embed_query("How much holiday do I get?"), vectors, k=2):
+    print(f"{score:.2f}  {notes[index]}")`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/similarity.py` and run the example. The leave note should rank first.
+2. Add tests: identical vectors score 1.0, `[1, 0]` vs `[0, 1]` score 0.0, and a dimension mismatch raises.
+3. Write ten short notes about your own work and try five questions. Note the scores of good and bad matches: where would you draw a threshold?
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Treating a score like 0.6 as a universal 'good match'.", fix: "Score ranges depend on the model; calibrate on your data." },
+    { mistake: "Comparing vectors from different embedding models.", fix: "Queries and documents must use the same model." },
+    { mistake: "Using brute force on millions of vectors.", fix: "Use a vector index for scale; keep brute force as a correctness baseline." },
+    { mistake: "Returning only scores without indices or ids.", fix: "Always return a way to get back to the original text and metadata." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What is the cosine similarity of a vector with itself?", options: ["0", "0.5", "1", "It depends on its length"], answer: 2, explain: "Same direction means a cosine of 1." },
+    { q: "For normalised vectors, cosine similarity equals…", options: ["Euclidean distance", "The dot product", "The sum of elements", "Zero"], answer: 1, explain: "With unit lengths, the denominator is 1." },
+    { q: "How does brute-force top-k scale?", options: ["Constant time", "Linearly with the number of stored vectors", "Logarithmically", "It doesn't work beyond 100 items"], answer: 1, explain: "Every stored vector is scored for every query." }
+  ]}
+/>
+
+<Integration>
+
+You have a working semantic search over short notes. Real documents are long, though, and one vector can't represent a 40-page handbook well. Next: **chunking**.
+
+</Integration>

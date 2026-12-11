@@ -1,0 +1,150 @@
+---
+title: "Documentation"
+description: "Write the README that makes your project portfolio-ready."
+phase: "phase-08"
+order: 8
+duration: 20
+objectives:
+  - "Know what a project README must answer, and for whom"
+  - "Write a README with overview, architecture, setup, configuration and results"
+  - "Present evaluation results and limitations honestly"
+milestone: "Deployed capstone"
+---
+
+<What>
+
+You will write the capstone's `README.md`: what the assistant does, how it works, how to run it, how to configure it, how well it performs (with your evaluation numbers) and what its limitations are, linking to the architecture, decisions and security documents you've written along the way.
+
+</What>
+
+<Why>
+
+Your README is the front door. Recruiters and engineers decide in under a minute whether to look further; teammates need it to run the project; future you needs it in six months. A clear README with real measurements and honest limitations says more about your engineering than the code alone.
+
+</Why>
+
+<Analogy title="A product's box and manual">
+
+The front of the box says what it is and why you'd want it. The back shows how it works and what's included. The manual gets you started in five minutes and covers troubleshooting. Nobody buys a product with a blank box, however good what's inside is.
+
+</Analogy>
+
+<Technical>
+
+A README answers, in order:
+
+1. **What is this?** One paragraph, plus a screenshot or short demo GIF and the live URL.
+2. **What can it do?** The key features as a short list.
+3. **How does it work?** A small architecture diagram and the request flow, linking to `docs/architecture.md`.
+4. **How do I run it?** Docker quick start, and local development steps.
+5. **How do I configure it?** Environment variables, with defaults and which are secrets.
+6. **How good is it?** Evaluation results: dataset size, pass rates, retrieval hit rate, average cost and latency.
+7. **What are the limits?** Known gaps and next steps, linking to `SECURITY.md` and `docs/decisions.md`.
+
+Keep it scannable: headings, short paragraphs, copy-pasteable commands. Every command should actually work.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Documentation ties the **Cloud** deployment to everyone who'll use, review or extend it.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  lang="markdown"
+  filename="knowledge-assistant/README.md"
+  code={String.raw`# AI Knowledge Assistant
+
+Ask questions about your company's documents and get grounded answers with
+citations to the exact file and page. Live demo: https://your-app.example
+
+## Features
+- Upload PDFs, text and Markdown; ingestion parses, cleans, chunks and indexes them
+- Retrieval-augmented answers with reranking and validated [n] citations
+- Research agent with planning, tools, memory and human approval for actions
+- Guardrails, evaluation suite, tracing, rate limits, caching and cost tracking
+
+## How it works
+question → guardrails → retrieve (Chroma) → rerank → context → Claude → citations
+See docs/architecture.md for components, data and deployment.
+
+## Quick start (Docker)
+    cp .env.example .env        # then set ANTHROPIC_API_KEY
+    docker build -t knowledge-assistant .
+    docker run -p 8000:8000 --env-file .env -v ka-data:/app/data knowledge-assistant
+Open http://localhost:8000/docs
+
+## Configuration
+APP_ENV, ANTHROPIC_API_KEY (secret), LLM_MODEL, LLM_EFFORT, ALLOWED_ORIGINS,
+DAILY_BUDGET_USD, METRICS_TOKEN (secret). See .env.example.
+
+## Results (golden dataset, 40 cases)
+- Retrieval hit rate@4: 0.93 · MRR: 0.81
+- Faithfulness (model-graded ≥ 4/5): 95% · required facts: 90%
+- Median latency 2.9 s (first token 1.1 s streamed) · average cost $0.011 per answer
+
+## Limitations
+- No authentication yet: all users see all documents (see SECURITY.md)
+- Single instance: rate limits, caches and approvals are in memory
+- Scanned PDFs need OCR before upload
+
+## Development
+    pip install -r requirements.txt && pytest && ruff check .
+Decisions: docs/decisions.md · Security: SECURITY.md`}
+  steps={[
+    { lines: "1-4", text: "What it is and why it matters, in two sentences, plus the live link." },
+    { lines: "6-10", text: "Features as outcomes a reader cares about, not a list of libraries." },
+    { lines: "12-14", text: "The request flow in one line, with a link to the full architecture." },
+    { lines: "16-20", text: "A quick start someone can copy and paste. Test it on a clean machine." },
+    { lines: "22-24", text: "Configuration names, which ones are secrets, and where to find defaults." },
+    { lines: "26-29", text: "Real numbers from your evaluations. Replace these example values with your own measurements." },
+    { lines: "31-34", text: "Honest limitations with links: a sign of engineering maturity, not weakness." },
+    { lines: "36-38", text: "How to develop and where the deeper documents live." }
+  ]}
+/>
+
+<Callout type="warning">The results in this example are placeholders. Publish only numbers you actually measured, with the dataset size, so readers can judge them.</Callout>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Write your `README.md` following this structure, with your own measured results.
+2. Record a short screen capture (upload a PDF, ask a question, click a citation) and add it near the top.
+3. Ask someone unfamiliar with the project to follow the quick start on their machine. Fix every step where they got stuck.
+4. Check every link and command in the README.
+5. Commit: `git commit -m "Portfolio README"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "A README that lists technologies but not what the project does.", fix: "Lead with the user-facing purpose and a demo." },
+    { mistake: "Setup steps that don't work on a fresh machine.", fix: "Test them from scratch." },
+    { mistake: "Unmeasured quality claims.", fix: "Report evaluation numbers with the dataset size." },
+    { mistake: "Hiding limitations.", fix: "State them clearly with planned fixes." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What should the first paragraph of the README do?", options: ["List dependencies", "Say what the project does and why it's useful", "Show the license", "Describe the folder structure"], answer: 1, explain: "Readers decide quickly; lead with purpose." },
+    { q: "Why include evaluation results?", options: ["To fill space", "They show measured quality instead of claims", "GitHub requires them", "For SEO"], answer: 1, explain: "Numbers with context are credible." },
+    { q: "How should limitations be presented?", options: ["Omitted", "Clearly, with links and planned fixes", "In small print", "Only in code comments"], answer: 1, explain: "Honest limitations build trust." }
+  ]}
+/>
+
+<Integration>
+
+The README presents the project clearly, with real results and honest limits. One lesson remains: a final, end-to-end **project review** against a production checklist.
+
+</Integration>

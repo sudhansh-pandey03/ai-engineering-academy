@@ -1,0 +1,149 @@
+---
+title: "Document Parsing"
+description: "Extract text from PDFs and plain-text files, page by page."
+phase: "phase-05"
+order: 3
+duration: 25
+objectives:
+  - "Explain why PDFs are hard to extract text from"
+  - "Parse PDFs and text files into numbered pages"
+  - "Detect documents that need OCR instead of failing silently"
+milestone: "Document Q&A"
+---
+
+<What>
+
+You will write `app/parsers.py`, which turns uploaded bytes into a list of **pages** with page numbers, using `pypdf` for PDFs. Page numbers flow through the whole pipeline and end up in citations.
+
+</What>
+
+<Why>
+
+Retrieval can only find text that parsing extracted correctly. A PDF that parses into garbled or empty text produces a knowledge base full of holes, and the assistant confidently says "I don't know" about things that are right there in the file. Parsing is unglamorous but foundational.
+
+</Why>
+
+<Analogy title="Transcribing a poster">
+
+A PDF isn't a text document; it's instructions for placing characters on a page, like a poster with letters glued at coordinates. Parsing reconstructs reading order from those positions. Usually it works; sometimes columns get mixed, and a poster that's just a photograph (a scanned PDF) has no letters to read at all.
+
+</Analogy>
+
+<Technical>
+
+- **PDFs store positioned glyphs**, not paragraphs. Extractors reconstruct lines and reading order, which can fail on multi-column layouts, tables and headers.
+- **Scanned PDFs** are images with no text layer; extraction returns nothing. They need **OCR** (optical character recognition), a separate step. Detect it and tell the user instead of indexing empty pages.
+- **Keep pages separate.** Page numbers make citations precise ("handbook.pdf, page 7").
+- `pypdf` is a pure-Python library: easy to install, good for text-based PDFs. Layout-aware tools are worth evaluating for complex documents.
+- Text files: decode as UTF-8 and treat the file as a single page.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+**Ingestion** gains its first real stage: bytes in, numbered pages out.
+
+</Architecture>
+
+<CodeSection>
+
+Install and pin `pypdf==5.1.0`.
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/parsers.py"
+  code={String.raw`import io
+from dataclasses import dataclass
+from pathlib import Path
+
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
+
+from app.ingest_errors import IngestError
+
+
+@dataclass
+class Page:
+    number: int
+    text: str
+
+
+def parse_pdf(data: bytes) -> list[Page]:
+    try:
+        reader = PdfReader(io.BytesIO(data))
+    except PdfReadError as exc:
+        raise IngestError("This PDF could not be read. It may be damaged or encrypted.") from exc
+    pages = [Page(number=i, text=page.extract_text() or "") for i, page in enumerate(reader.pages, start=1)]
+    if not any(p.text.strip() for p in pages):
+        raise IngestError("No text found. This looks like a scanned PDF, which needs OCR first.")
+    return pages
+
+
+def parse_text(data: bytes) -> list[Page]:
+    return [Page(number=1, text=data.decode("utf-8", errors="replace"))]
+
+
+def parse_document(filename: str, data: bytes) -> list[Page]:
+    if Path(filename).suffix.lower() == ".pdf":
+        return parse_pdf(data)
+    return parse_text(data)`}
+  steps={[
+    { lines: "8", text: "IngestError moves to its own small module (app/ingest_errors.py) so parsers and the pipeline can share it without circular imports." },
+    { lines: "11-14", text: "A Page is just a number and its text. Everything downstream keeps the page number." },
+    { lines: "17-21", text: "Open the PDF from memory. Damaged or encrypted files become a clear user-facing error." },
+    { lines: "22", text: "Extract each page's text, numbering from 1 as humans do. extract_text() can return None for empty pages, so default to an empty string." },
+    { lines: "23-25", text: "If no page has any text, it's almost certainly a scan. Say so, rather than indexing nothing." },
+    { lines: "28-29", text: "Text and Markdown files become a single page." },
+    { lines: "32-35", text: "Dispatch on extension (already validated by validate_upload)." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/ingest.py (changes)"
+  code={String.raw`from app.ingest_errors import IngestError   # instead of defining it here
+from app.parsers import parse_document
+
+# inside ingest_document(), replacing the UTF-8 decode:
+pages = parse_document(filename, data)
+text = "\n\n".join(page.text for page in pages)   # page-aware chunking arrives in the Chunking Pipeline lesson`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Install `pypdf`, create `app/ingest_errors.py` containing the `IngestError` class, and create `app/parsers.py`.
+2. Upload a real text-based PDF (a public policy or report) and search for something from page 3.
+3. Print the parsed text of one page and look for problems: broken hyphenation, repeated headers, odd spacing. The next lesson fixes them.
+4. Upload a scanned PDF (or a photo saved as PDF) and confirm the OCR message.
+5. Commit: `git commit -m "Parse PDFs page by page"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Assuming every PDF contains extractable text.", fix: "Detect empty extraction and report that OCR is needed." },
+    { mistake: "Merging all pages and losing page numbers.", fix: "Keep pages separate so citations can point to them." },
+    { mistake: "Never looking at the extracted text.", fix: "Inspect parsing output for your real documents; errors here poison everything downstream." },
+    { mistake: "Crashing on damaged or encrypted files.", fix: "Catch parser errors and return a clear message." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why might a PDF return no text at all?", options: ["It's too long", "It's a scanned image without a text layer", "pypdf only reads page 1", "PDFs can't contain text"], answer: 1, explain: "Scans contain pictures of text; OCR is needed to read them." },
+    { q: "Why keep page numbers?", options: ["For sorting only", "So answers can cite the exact page", "pypdf requires them", "To count tokens"], answer: 1, explain: "Page-level metadata makes citations precise and verifiable." },
+    { q: "What does a multi-column PDF risk during extraction?", options: ["Nothing", "Text from columns being interleaved in the wrong reading order", "Encryption", "Larger files"], answer: 1, explain: "Extractors reconstruct order from positions, which can mix columns." }
+  ]}
+/>
+
+<Integration>
+
+Ingestion now parses PDFs into numbered pages and refuses scans clearly. Raw extracted text is noisy, so next you'll **clean** it before chunking.
+
+</Integration>

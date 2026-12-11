@@ -1,0 +1,145 @@
+---
+title: "Retrieval"
+description: "Find the chunks most likely to contain the answer."
+phase: "phase-05"
+order: 7
+duration: 25
+objectives:
+  - "Implement the retrieval step of the query pipeline"
+  - "Choose candidate counts and score thresholds deliberately"
+  - "Diagnose retrieval failures separately from generation failures"
+milestone: "Document Q&A"
+---
+
+<What>
+
+You will write `app/retrieval.py` with `retrieve()`: embed the question, query the vector store (optionally scoped to one document), drop weak matches and return typed `RetrievedChunk` objects.
+
+</What>
+
+<Why>
+
+Retrieval sets the ceiling for your assistant. If the passage with the answer isn't retrieved, no prompt or model can produce a grounded answer. Most "the AI got it wrong" bugs in RAG systems are retrieval bugs, so it deserves its own module, types and tests.
+
+</Why>
+
+<Analogy title="A research assistant with a reading list">
+
+Before a briefing, a research assistant pulls the dozen most relevant pages from the archive. They cast a slightly wide net, because the briefing writer (the LLM) can ignore a weak page but can't use one that was never pulled. Pages that are obviously off-topic don't make the pile at all.
+
+</Analogy>
+
+<Technical>
+
+- **Embed the question with the same model** used for the chunks.
+- **Over-fetch candidates** (for example k = 12): the reranker (lesson 9) narrows them down, and it can only promote chunks that were retrieved.
+- **Minimum score**: drop matches below a threshold calibrated on your data. If nothing passes, the honest answer is "I couldn't find this", not a guess from weak matches.
+- **Scoping**: pass a document id to answer questions about one uploaded file.
+- **Typed results**: a `RetrievedChunk` dataclass instead of raw dicts makes later steps simpler and safer.
+- **Debugging rule**: when an answer is wrong, first check whether the right chunk was retrieved. If not, it's a retrieval problem (chunking, embedding, query), not a prompt problem.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+A new component: the **Retriever**. It's the bridge between the Vector Store and the Answer Engine.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/retrieval.py"
+  code={String.raw`from dataclasses import dataclass
+
+from app.embeddings import embed_query
+from app.vector_store import VectorStore
+
+
+@dataclass
+class RetrievedChunk:
+    id: str
+    text: str
+    filename: str
+    page: int
+    score: float
+
+
+def retrieve(
+    question: str,
+    store: VectorStore,
+    k: int = 12,
+    min_score: float = 0.25,
+    document_id: str | None = None,
+) -> list[RetrievedChunk]:
+    where = {"document_id": document_id} if document_id else None
+    hits = store.search(embed_query(question), k=k, where=where)
+    return [
+        RetrievedChunk(
+            id=hit["id"],
+            text=hit["text"],
+            filename=hit["metadata"].get("filename", "unknown"),
+            page=int(hit["metadata"].get("page", 1)),
+            score=hit["score"],
+        )
+        for hit in hits
+        if hit["score"] >= min_score
+    ]`}
+  steps={[
+    { lines: "7-13", text: "A typed result: the text plus everything needed for ranking and citing it." },
+    { lines: "16-22", text: "Parameters with deliberate defaults: over-fetch 12 candidates, drop anything below 0.25 similarity, optionally scope to one document." },
+    { lines: "23-24", text: "Optional metadata filter, then embed the question and search." },
+    { lines: "25-35", text: "Convert raw hits into RetrievedChunk objects, keeping only those above the threshold. .get() defaults protect against older chunks without full metadata." }
+  ]}
+/>
+
+<Code
+  filename="Debug retrieval from a shell"
+  code={String.raw`from app.retrieval import retrieve
+from app.vector_store import VectorStore
+
+for chunk in retrieve("How many days of leave do new hires get?", VectorStore()):
+    print(f"{chunk.score:.2f}  {chunk.filename} p.{chunk.page}  {chunk.text[:80]!r}")`}
+/>
+
+<Callout type="tip">The 0.25 threshold suits `all-MiniLM-L6-v2` on typical policy text, but it's only a starting point. Print scores for questions with and without answers in your documents, then set the threshold between them.</Callout>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Delete `data/chroma` (it still holds Phase 4 test chunks without page metadata) and re-upload your PDFs.
+2. Create `app/retrieval.py` and run the debug snippet for five questions you know are answered, and two that aren't.
+3. Adjust `min_score` so unanswerable questions return few or no chunks, while answerable ones keep their best match.
+4. Commit: `git commit -m "Add retriever"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Fixing wrong answers by rewriting the prompt first.", fix: "Check retrieval first: was the right chunk even found?" },
+    { mistake: "Retrieving only the top 2 or 3 chunks.", fix: "Over-fetch candidates and let reranking choose." },
+    { mistake: "No minimum score.", fix: "Weak matches invite the model to answer from irrelevant text." },
+    { mistake: "Passing raw database dicts through the app.", fix: "Convert to a typed result at the boundary." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why retrieve more candidates than you'll finally use?", options: ["To use more tokens", "The reranker can only promote chunks that were retrieved", "Chroma requires k ≥ 10", "For caching"], answer: 1, explain: "Over-fetching gives the precise second stage something to choose from." },
+    { q: "An answer is wrong. What should you check first?", options: ["The model version", "Whether the correct chunk was retrieved", "The frontend", "The temperature"], answer: 1, explain: "Retrieval failures can't be fixed by generation." },
+    { q: "What should happen when no chunk passes min_score?", options: ["Lower the threshold to zero", "Return no context so the assistant can say it couldn't find the answer", "Use random chunks", "Raise a server error"], answer: 1, explain: "Honest 'not found' beats guessing from irrelevant text." }
+  ]}
+/>
+
+<Integration>
+
+The **Retriever** returns typed, scored, scoped candidates. Next you'll turn them into a numbered, budgeted context block the model can cite.
+
+</Integration>

@@ -1,0 +1,161 @@
+---
+title: "Guardrails"
+description: "Layered checks around every model call."
+phase: "phase-07"
+order: 2
+duration: 20
+objectives:
+  - "Explain input and output guardrails and where they run"
+  - "Build a guardrail pipeline with pass, warn and block decisions"
+  - "Make guardrail outcomes visible in responses and logs"
+milestone: "Production-ready"
+---
+
+<What>
+
+You will create `app/guardrails.py`: a small framework where each check returns **pass**, **warn** or **block** with a reason, input checks run before any tokens are spent, and output checks run before users see an answer.
+
+</What>
+
+<Why>
+
+Production checks accumulate fast: length limits, personal data, injection patterns, grounding, secret leaks. Scattered `if` statements across routes become impossible to audit. A guardrail pipeline puts every check in one place, gives each a name and a clear outcome, and makes "why was this blocked?" answerable from the logs.
+
+</Why>
+
+<Analogy title="Airport security layers">
+
+Airports don't rely on one check. There's ID control, a bag scanner, a body scanner and gate checks. Each layer has a clear job and a clear outcome: pass, take a closer look, or stop. Most travellers pass quickly; the system as a whole is much stronger than any single layer.
+
+</Analogy>
+
+<Technical>
+
+- **Input guardrails** run before retrieval and generation: they're cheap, and blocking early saves tokens.
+- **Output guardrails** run after generation: grounding, schema, leaks, policy.
+- **Decisions**:
+  - **pass**: nothing to report.
+  - **warn**: allow, but flag it (lower confidence, show a notice, log it).
+  - **block**: stop, and return a safe message instead.
+- The overall decision is the **most severe** individual decision.
+- **Fail safe**: if a guardrail itself crashes, treat it as a warning or a block, depending on how important it is, never as a silent pass.
+- **Visibility**: return guardrail names and decisions in logs (always) and, where helpful, in API responses (warnings shown to users).
+- Guardrails are probabilistic helpers, not proofs. Combine them with least privilege, approvals and evaluation.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+**Guardrails** wrap the Answer Engine: input checks before it, output checks after it.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/guardrails.py"
+  code={String.raw`import logging
+from dataclasses import dataclass
+from enum import IntEnum
+from typing import Callable
+
+logger = logging.getLogger(__name__)
+
+
+class Decision(IntEnum):
+    PASS = 0
+    WARN = 1
+    BLOCK = 2
+
+
+@dataclass
+class GuardResult:
+    name: str
+    decision: Decision
+    reason: str = ""
+
+
+Check = Callable[[str], GuardResult]
+
+
+def run_checks(text: str, checks: list[Check]) -> tuple[Decision, list[GuardResult]]:
+    results: list[GuardResult] = []
+    for check in checks:
+        try:
+            results.append(check(text))
+        except Exception:
+            logger.exception("Guardrail %s crashed", getattr(check, "__name__", check))
+            results.append(GuardResult(getattr(check, "__name__", "unknown"), Decision.WARN, "check failed"))
+    overall = max((r.decision for r in results), default=Decision.PASS)
+    flagged = [r for r in results if r.decision > Decision.PASS]
+    if flagged:
+        logger.info("guardrails %s: %s", overall.name, [(r.name, r.decision.name, r.reason) for r in flagged])
+    return overall, results
+
+
+def max_length(limit: int) -> Check:
+    def check(text: str) -> GuardResult:
+        if len(text) > limit:
+            return GuardResult("max_length", Decision.BLOCK, f"longer than {limit} characters")
+        return GuardResult("max_length", Decision.PASS)
+    check.__name__ = "max_length"
+    return check`}
+  steps={[
+    { lines: "9-12", text: "Decisions are ordered integers, so the most severe one is simply max()." },
+    { lines: "15-19", text: "Every check returns its name, decision and a short reason: the audit trail." },
+    { lines: "22", text: "A check is any function from text to GuardResult, easy to add and to unit-test." },
+    { lines: "25-32", text: "Run each check. A crashing check becomes a WARN, never a silent pass." },
+    { lines: "33-37", text: "The overall decision is the worst one. Only flagged results are logged, to keep logs useful." },
+    { lines: "40-46", text: "An example check factory: max_length(2000) returns a check that blocks overly long text." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/main.py (inside ask)"
+  code={String.raw`INPUT_CHECKS = [max_length(settings.max_question_chars)]
+
+decision, _ = run_checks(question.question, INPUT_CHECKS)
+if decision == Decision.BLOCK:
+    raise HTTPException(status_code=400, detail="This question can't be processed. Please rephrase it.")
+answer = await answer_question(question.question, llm, store)`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/guardrails.py` and run input checks at the start of `/ask` and `/agent/runs`.
+2. Write a test for `run_checks()`: one WARN plus one PASS gives WARN overall; a crashing check gives WARN; any BLOCK gives BLOCK.
+3. Turn the grounding check from the last lesson into an output guardrail that returns WARN when sentences are unsupported.
+4. Commit: `git commit -m "Add guardrail pipeline"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Guardrail logic scattered through route handlers.", fix: "Centralise checks with names and decisions." },
+    { mistake: "Crashing guardrails that silently pass.", fix: "Fail safe: a crash becomes a warning or block." },
+    { mistake: "Only output checks.", fix: "Check input first; blocking early saves cost." },
+    { mistake: "Blocking without telling anyone why.", fix: "Log the reason and give users a clear, safe message." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why run input guardrails before retrieval?", options: ["They're more accurate", "Blocking bad input early costs no tokens or retrieval work", "The API requires it", "They can't run later"], answer: 1, explain: "Cheap checks first." },
+    { q: "Checks return PASS, WARN and BLOCK. What's the overall decision?", options: ["PASS", "WARN", "BLOCK", "The first one"], answer: 2, explain: "The most severe decision wins." },
+    { q: "A guardrail throws an exception. What should happen?", options: ["Treat it as PASS", "Treat it as WARN or BLOCK and log it", "Crash the request", "Retry forever"], answer: 1, explain: "Failing safe prevents silent bypasses." }
+  ]}
+/>
+
+<Integration>
+
+The guardrail framework is in place, with a first input check. Next you'll fill it with real **input and output validation** checks.
+
+</Integration>

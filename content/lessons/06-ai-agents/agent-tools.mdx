@@ -1,0 +1,162 @@
+---
+title: "Tools"
+description: "Design small, safe, well-described tools."
+phase: "phase-06"
+order: 3
+duration: 25
+objectives:
+  - "Apply principles of good agent tool design"
+  - "Build a tool registry with definitions, handlers and risk flags"
+  - "Expose the RAG pipeline to the agent as tools"
+milestone: "Controlled agent"
+---
+
+<What>
+
+You will create `app/tools.py`: a **tool registry** where each tool bundles its name, description, strict schema, handler and a `requires_approval` flag. The first tools, `search_documents` and `summarize_document`, put your RAG pipeline in the agent's hands.
+
+</What>
+
+<Why>
+
+An agent is only as good as its tools. Well-designed tools are easy for the model to choose correctly, hard to misuse, and safe by default. Keeping definitions and handlers together in a registry means a tool can never be advertised to the model without an implementation, or run without its safety metadata.
+
+</Why>
+
+<Analogy title="A well-labelled toolbox">
+
+A good toolbox has a few distinct tools, each labelled with what it's for, with the dangerous ones (the power saw) locked in a separate compartment that needs a supervisor's key. A drawer of twenty nearly identical, unlabelled screwdrivers is how mistakes happen.
+
+</Analogy>
+
+<Technical>
+
+- **Design principles**:
+  - One clear job per tool, with no overlapping tools.
+  - Descriptions explain what it does, when to use it, what it returns and its limits.
+  - Inputs are strict and minimal, and outputs are compact and relevant: don't dump whole documents if a few chunks will do.
+  - Read-only by default. Mark anything that changes state as requiring approval.
+- **Registry**: name → `Tool`. Definitions sent to the model are generated from the registry, so they always match the handlers.
+- **Dependencies**: tools often need shared resources (the vector store). Build the registry with those injected, so tests can pass fakes.
+- **Results are untrusted text**: wrap them before they enter the conversation.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Tool Registry** component appears: the single source of truth for what the agent can do.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/tools.py"
+  code={String.raw`from dataclasses import dataclass
+from typing import Any, Callable
+
+from app.rerank import rerank
+from app.retrieval import retrieve
+from app.vector_store import VectorStore
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    input_schema: dict
+    handler: Callable[..., Any]
+    requires_approval: bool = False
+
+    def definition(self) -> dict:
+        return {"name": self.name, "description": self.description, "strict": True, "input_schema": self.input_schema}
+
+
+def schema(properties: dict) -> dict:
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+def build_registry(store: VectorStore) -> dict[str, Tool]:
+    def search_documents(query: str, document_id: str) -> list[dict]:
+        chunks = rerank(query, retrieve(query, store, document_id=document_id or None))
+        return [{"filename": c.filename, "page": c.page, "text": c.text} for c in chunks]
+
+    def summarize_document(document_id: str) -> dict:
+        texts = store.get_document_texts(document_id, limit=8)
+        if not texts:
+            raise LookupError(f"No document with id {document_id!r}")
+        return {"document_id": document_id, "opening_text": "\n\n".join(texts)}
+
+    tools = [
+        Tool(
+            "search_documents",
+            "Semantic search over the uploaded company documents. Returns up to 4 relevant "
+            "passages with file name and page. Pass an empty document_id to search everything.",
+            schema({"query": {"type": "string"}, "document_id": {"type": "string"}}),
+            search_documents,
+        ),
+        Tool(
+            "summarize_document",
+            "Returns the opening passages of one document (by document_id) so you can "
+            "summarise what it covers. Use search_documents for specific questions instead.",
+            schema({"document_id": {"type": "string"}}),
+            summarize_document,
+        ),
+    ]
+    return {tool.name: tool for tool in tools}`}
+  steps={[
+    { lines: "9-18", text: "A Tool bundles everything about one capability. definition() produces the strict API tool definition from the same object that holds the handler." },
+    { lines: "21-22", text: "A helper for strict schemas: every property required, no extra properties." },
+    { lines: "25-28", text: "search_documents wraps your whole retrieval pipeline (retrieve → rerank) and returns compact passages with provenance." },
+    { lines: "30-34", text: "summarize_document returns a document's opening passages; the model writes the summary itself. Unknown ids raise a clear error." },
+    { lines: "36-51", text: "Tools are created inside build_registry(), so they share the injected store. Descriptions say what each tool returns and when to prefer the other." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/vector_store.py (addition)"
+  code={String.raw`    def get_document_texts(self, document_id: str, limit: int = 8) -> list[str]:
+        result = self.collection.get(where={"document_id": document_id}, include=["documents", "metadatas"])
+        rows = sorted(zip(result["metadatas"], result["documents"]), key=lambda r: (r[0].get("page", 1), r[0].get("chunk", 0)))
+        return [text for _, text in rows[:limit]]`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/tools.py` and add `get_document_texts()` to the vector store.
+2. In `app/agent.py`, build the registry once and send `[t.definition() for t in registry.values()]` as the tools. The next lesson replaces `run_tool()` too.
+3. Write a test that every registry entry has a non-empty description and a strict schema with `additionalProperties` false.
+4. Commit: `git commit -m "Add tool registry with RAG tools"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Tools that return entire documents.", fix: "Return compact, relevant results with provenance." },
+    { mistake: "Overlapping tools with vague descriptions.", fix: "Give each tool one job and say when to use it versus the others." },
+    { mistake: "Tool definitions maintained separately from handlers.", fix: "Generate definitions from the registry." },
+    { mistake: "Write-capable tools with no risk flag.", fix: "Mark them requires_approval from day one." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why generate tool definitions from the registry?", options: ["Speed", "So advertised tools always match real handlers and safety flags", "The API requires it", "To save tokens"], answer: 1, explain: "One source of truth prevents drift." },
+    { q: "What should search_documents return?", options: ["Whole documents", "A few relevant passages with file and page", "Only document ids", "Embeddings"], answer: 1, explain: "Compact, relevant output keeps context focused and citable." },
+    { q: "What's the default permission for a new tool?", options: ["Write access", "Read-only, with approval required for any state change", "Admin", "No restrictions"], answer: 1, explain: "Least privilege by default." }
+  ]}
+/>
+
+<Integration>
+
+The **Tool Registry** exposes your RAG pipeline as two well-described, strict tools. Next you'll make the agent execute registry tools properly, including **several calls at once**.
+
+</Integration>

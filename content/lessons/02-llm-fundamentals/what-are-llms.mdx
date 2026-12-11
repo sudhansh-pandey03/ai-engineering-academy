@@ -1,0 +1,133 @@
+---
+title: "What are LLMs?"
+description: "Large language models as next-token predictors, demystified."
+phase: "phase-02"
+order: 3
+duration: 25
+objectives:
+  - "Describe an LLM as a next-token predictor and explain autoregressive generation"
+  - "Explain pretraining and instruction tuning at a high level"
+  - "List the practical limitations that shape how you build with LLMs"
+milestone: "First AI response"
+---
+
+<What>
+
+You will learn what a **large language model** really is: a neural network trained to predict the next token, used repeatedly to generate text. You'll also learn which strengths and limitations follow directly from that design.
+
+</What>
+
+<Why>
+
+Almost every design decision in the rest of this course comes from this one fact. LLMs predict plausible text, so they can sound confident when wrong, so you add retrieval and citations. They only see what is in the prompt, so you engineer context. They generate token by token, so you stream. Understanding the mechanism turns LLM behaviour from magic into engineering constraints.
+
+</Why>
+
+<Analogy title="The world's best autocomplete, trained on a library">
+
+Your phone keyboard suggests the next word from your typing history. An LLM is that idea scaled up enormously: trained on a vast library of text, with billions of parameters capturing grammar, facts, reasoning patterns and style. Then it's coached (instruction tuning) to act like a helpful assistant rather than just continue documents. It's still autocomplete at heart, just autocomplete that has read almost everything.
+
+</Analogy>
+
+<Technical>
+
+- **Transformer**: the neural architecture behind modern LLMs. Its **attention** mechanism lets every token consider every other token in the context, which is how it tracks meaning across long passages.
+- **Pretraining**: predict the next token across a huge corpus. This builds knowledge and language skill.
+- **Instruction tuning and preference training**: further training on conversations and human feedback, so the model follows instructions and declines harmful requests.
+- **Autoregressive generation**: produce a probability for each possible next token, choose one, append it, repeat until a stop condition.
+- **Limitations that matter for engineering**:
+  - *Knowledge cutoff*: no awareness of events or documents after training.
+  - *Hallucination*: fluent text that is false, because plausibility isn't truth.
+  - *Statelessness*: no memory between API calls; you resend the conversation.
+  - *Context limits*: only what fits in the context window is "seen".
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **LLM Client** will wrap this next-token engine. Retrieval (Phase 5), memory (Phase 6) and guardrails (Phase 7) all exist to compensate for the limitations listed above.
+
+</Architecture>
+
+<CodeSection>
+
+A toy "language model" built from word pairs shows the next-token loop in about 20 lines. Real LLMs replace the counting with a transformer, but the generation loop is the same:
+
+<CodeWalkthrough
+  filename="scripts/toy_language_model.py"
+  code={String.raw`import random
+from collections import Counter, defaultdict
+
+corpus = (
+    "the assistant answers questions . the assistant cites sources . "
+    "the model predicts the next word . the model answers questions ."
+).split()
+
+# "Training": count which word follows which.
+next_words: dict[str, Counter] = defaultdict(Counter)
+for current, following in zip(corpus, corpus[1:]):
+    next_words[current][following] += 1
+
+
+def generate(start: str, max_tokens: int = 8) -> str:
+    tokens = [start]
+    for _ in range(max_tokens):
+        options = next_words[tokens[-1]]
+        if not options:
+            break
+        words, counts = zip(*options.items())
+        tokens.append(random.choices(words, weights=counts)[0])
+        if tokens[-1] == ".":
+            break
+    return " ".join(tokens)
+
+
+print(generate("the"))`}
+  steps={[
+    { lines: "4-7", text: "A tiny training corpus. Real models train on trillions of tokens." },
+    { lines: "9-12", text: "'Training' here is counting which word follows which. An LLM instead learns parameters that predict the next token from the WHOLE context, not just one word." },
+    { lines: "15-17", text: "Generation starts from a prompt and loops, one token per iteration: autoregressive generation." },
+    { lines: "18-22", text: "Look up candidate next words and sample one in proportion to how likely it is. LLMs do the same over a vocabulary of roughly 100k tokens." },
+    { lines: "23-24", text: "A stop condition. Real models emit a special end token, or stop at max_tokens." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Run the toy model several times; outputs vary because generation samples.
+2. Generate from `"model"` and notice it can produce sentences that never appeared in the corpus. That's generalisation, and also the seed of hallucination.
+3. Add **ADR-003** to `docs/decisions.md`: list the four limitations above and the mitigation phase for each (retrieval, memory, context engineering, evaluation).
+4. Ask any chat assistant about an event after its knowledge cutoff and observe how it responds.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Treating LLM output as retrieved facts.", fix: "LLMs generate plausible text; ground answers in sources and verify (Phases 5 and 7)." },
+    { mistake: "Expecting the model to remember earlier API calls.", fix: "Every request is independent; send the relevant history each time." },
+    { mistake: "Assuming the model knows today's date or recent documents.", fix: "Provide time-sensitive and private information in the prompt." },
+    { mistake: "Anthropomorphising: 'it decided to lie'.", fix: "Think mechanically: it produced the most plausible continuation given its context and training." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What is an LLM fundamentally trained to do?", options: ["Search the web", "Predict the next token", "Store documents", "Translate only"], answer: 1, explain: "Pretraining optimises next-token prediction; other abilities emerge from that objective at scale." },
+    { q: "Why can an LLM state false facts confidently?", options: ["It is lying deliberately", "It produces plausible text, and plausibility isn't truth", "Its database is outdated", "It has a bug"], answer: 1, explain: "Generation optimises for likely continuations, not verified truth, so you add grounding." },
+    { q: "What does 'stateless' mean for your API calls?", options: ["The model forgets everything between calls unless you resend it", "The model has no parameters", "The server has no state", "The model can't follow instructions"], answer: 0, explain: "Each request stands alone; conversation history must be included explicitly." }
+  ]}
+/>
+
+<Integration>
+
+ADR-003 links each LLM limitation to the phase that mitigates it, a roadmap within your roadmap. Next you'll look at the unit LLMs actually read and bill by: **tokens**.
+
+</Integration>

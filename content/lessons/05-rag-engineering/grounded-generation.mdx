@@ -1,0 +1,162 @@
+---
+title: "Grounded Generation"
+description: "Answer only from the provided context, or say you don't know."
+phase: "phase-05"
+order: 10
+duration: 25
+objectives:
+  - "Write grounding instructions that keep answers inside the retrieved context"
+  - "Assemble retrieve → rerank → context → generate into one function"
+  - "Skip the model call entirely when nothing relevant was found"
+milestone: "Document Q&A"
+---
+
+<What>
+
+You will create `app/rag.py` with `answer_question()`, the Answer Engine: it runs retrieval, reranking and context building, then asks the model for a **grounded** answer, one based only on the retrieved sources. `/ask` switches to it.
+
+</What>
+
+<Why>
+
+Retrieval puts the right facts in front of the model, but the model also has general knowledge, which may be outdated or not apply to your company. Grounding instructions tell it which source wins. And when retrieval found nothing, the most reliable answer is the one the model never gets a chance to invent.
+
+</Why>
+
+<Analogy title="A lawyer answering from the case file">
+
+A lawyer asked about a specific contract answers from that contract, not from what contracts "usually" say. If the clause isn't in the file, they say "the contract doesn't cover that", instead of guessing from experience. Grounded generation makes the model that kind of lawyer.
+
+</Analogy>
+
+<Technical>
+
+- **Grounding instructions** in the system prompt:
+  - Use only the sources; don't add outside knowledge about company matters.
+  - If the sources don't answer the question, say so and lower the confidence.
+  - If sources disagree, say so.
+- **Short-circuit**: no sources above the threshold → return a fixed "not found" answer without calling the model. Cheaper, faster and guaranteed not to be a hallucination.
+- **Message layout**: the context block first, the question last (Phase 3's structure rule).
+- **Blocking steps**: retrieval and reranking are CPU-bound, so run them in a worker thread from async code.
+- Grounding greatly reduces hallucination but doesn't eliminate it. Citations (next lesson) and grounding checks (Phase 7) verify it.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Answer Engine** lights up: it orchestrates Retriever, Prompt Engine and LLM Client into one call.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/prompts.py (addition)"
+  code={String.raw`RAG_RULES = """
+You will receive numbered sources inside <untrusted_content>, followed by a question.
+- Answer using only information in the sources. Don't add outside knowledge about
+  company policies or processes, even if you believe it is correct.
+- If the sources don't contain the answer, say so plainly and set confidence to low.
+- If sources disagree, point out the disagreement instead of choosing silently.
+"""
+
+RAG_SYSTEM_PROMPT = SYSTEM_PROMPT + UNTRUSTED_RULE + RAG_RULES`}
+  steps={[
+    { lines: "2", text: "Describes the message layout, so the model knows where the sources and the question are." },
+    { lines: "3-4", text: "The core grounding rule, explicit that sources beat the model's own beliefs." },
+    { lines: "5-6", text: "The two edge cases that matter most: missing information and conflicting sources." },
+    { lines: "9", text: "The RAG prompt builds on the existing role and untrusted-content rule. Bump PROMPT_VERSION." }
+  ]}
+/>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/rag.py"
+  code={String.raw`from fastapi.concurrency import run_in_threadpool
+
+from app.context import build_context
+from app.llm import ChatModel
+from app.prompts import RAG_SYSTEM_PROMPT, normalise_question
+from app.rerank import rerank
+from app.retrieval import retrieve
+from app.schemas import AssistantAnswer
+from app.vector_store import VectorStore
+
+NOT_FOUND = AssistantAnswer(
+    answer="I couldn't find this in the uploaded documents. Try rephrasing, or ask HR or IT directly.",
+    confidence="low",
+    follow_ups=[],
+)
+
+
+async def answer_question(
+    question: str, llm: ChatModel, store: VectorStore, document_id: str | None = None
+) -> AssistantAnswer:
+    candidates = await run_in_threadpool(retrieve, question, store, document_id=document_id)
+    best = await run_in_threadpool(rerank, question, candidates)
+    if not best:
+        return NOT_FOUND
+    context, _sources = build_context(best)
+    content = f"{context}\n\n<question>{normalise_question(question)}</question>"
+    return await llm.ask_structured(RAG_SYSTEM_PROMPT, [{"role": "user", "content": content}])`}
+  steps={[
+    { lines: "11-15", text: "A fixed answer for 'nothing relevant found': honest, helpful, and costs zero tokens." },
+    { lines: "18-20", text: "The Answer Engine's one public function. Model and store are passed in, so tests can supply fakes." },
+    { lines: "21-22", text: "CPU-bound retrieval and reranking run in worker threads so the server stays responsive." },
+    { lines: "23-24", text: "Short-circuit: no sources, no model call, no chance of an invented answer." },
+    { lines: "25-26", text: "Numbered context first, cleaned question last." },
+    { lines: "27", text: "The structured call from Phase 3, now with grounding rules." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/main.py (change)"
+  code={String.raw`from app.rag import answer_question
+
+@app.post("/ask", response_model=AssistantAnswer)
+async def ask(question: Question, llm: ChatModel = Depends(get_llm)) -> AssistantAnswer:
+    try:
+        return await answer_question(question.question, llm, store)
+    except LLMError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    # ... RateLimitError and APIError handling unchanged ...`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add `RAG_SYSTEM_PROMPT`, create `app/rag.py` and switch `/ask` to `answer_question()`.
+2. Upload a policy PDF and ask three questions it answers. Then ask one it doesn't, such as "What is the CEO's favourite colour?", and confirm the not-found answer arrives without a model call (check your logs).
+3. Write a test with `FakeLLM` and an empty temporary store: `answer_question()` returns `NOT_FOUND` and `FakeLLM.calls` stays empty.
+4. Commit: `git commit -m "Grounded answers with RAG"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Letting the model answer when retrieval found nothing.", fix: "Short-circuit with an honest not-found answer." },
+    { mistake: "Vague grounding ('use the context if helpful').", fix: "State clearly that sources are the only basis for company facts." },
+    { mistake: "Running CPU-bound retrieval directly in async code.", fix: "Use worker threads." },
+    { mistake: "Assuming grounding instructions guarantee faithfulness.", fix: "Verify with citations and grounding checks." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What should happen when no chunks pass retrieval and reranking?", options: ["Ask the model anyway", "Return a fixed not-found answer without calling the model", "Lower thresholds until something matches", "Raise a 500 error"], answer: 1, explain: "No context means nothing to ground on; don't invite a guess." },
+    { q: "What does grounding instruct the model to do?", options: ["Use any knowledge it has", "Answer only from the provided sources and admit when they're insufficient", "Answer briefly", "Ignore the system prompt"], answer: 1, explain: "Sources are the authority for company facts." },
+    { q: "Why pass the LLM and store into answer_question()?", options: ["Performance", "So tests can substitute fakes", "FastAPI requires it", "To cache them"], answer: 1, explain: "Dependency injection keeps the engine testable." }
+  ]}
+/>
+
+<Integration>
+
+`/ask` now answers from your documents through the full RAG pipeline. But users can't yet see *where* an answer came from. Next: **citations**.
+
+</Integration>

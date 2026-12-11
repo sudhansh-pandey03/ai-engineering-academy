@@ -1,0 +1,118 @@
+@import "tailwindcss";
+
+/* ───────────── Design tokens (see docs/DESIGN_SYSTEM.md) ───────────── */
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-space-grotesk), var(--font-inter), ui-sans-serif, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+
+  --color-ink-950: #05070f;
+  --color-ink-900: #0a0e1a;
+  --color-ink-850: #0e1322;
+  --color-ink-800: #131a2c;
+  --color-ink-700: #1c2540;
+  --color-ink-600: #2a3558;
+  --color-mist-400: #8b95b5;
+  --color-mist-300: #aab3cf;
+  --color-mist-200: #cdd3e6;
+  --color-mist-100: #e8ebf5;
+
+  --color-brand-violet: #8b5cf6;
+  --color-brand-blue: #3b82f6;
+  --color-brand-cyan: #22d3ee;
+
+  --animate-float: float 8s ease-in-out infinite;
+  --animate-pulse-soft: pulse-soft 3s ease-in-out infinite;
+
+  @keyframes float {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-8px); }
+  }
+  @keyframes pulse-soft {
+    0%, 100% { opacity: 0.55; }
+    50% { opacity: 1; }
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-ink-950 text-mist-200 font-sans antialiased;
+    background-image:
+      radial-gradient(60rem 40rem at 10% -10%, rgb(139 92 246 / 0.12), transparent 60%),
+      radial-gradient(50rem 35rem at 110% 10%, rgb(34 211 238 / 0.08), transparent 60%);
+    background-attachment: fixed;
+    overflow-x: hidden;
+  }
+  h1, h2, h3, h4 {
+    @apply font-display text-mist-100 tracking-tight;
+  }
+  ::selection {
+    background: rgb(139 92 246 / 0.4);
+    color: white;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-brand-cyan);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  .glass {
+    @apply border border-white/[0.08] bg-ink-850/70 backdrop-blur-xl;
+  }
+  .glow-border {
+    box-shadow: 0 0 0 1px rgb(139 92 246 / 0.25), 0 10px 40px -12px rgb(99 102 241 / 0.35);
+  }
+  .text-gradient {
+    @apply bg-gradient-to-r from-violet-300 via-blue-300 to-cyan-300 bg-clip-text text-transparent;
+  }
+  .grid-bg {
+    background-image:
+      linear-gradient(rgb(255 255 255 / 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(255 255 255 / 0.035) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+
+  /* Lesson prose rendered from MDX */
+  .lesson-prose {
+    @apply text-[1.02rem] leading-relaxed text-mist-200;
+  }
+  .lesson-prose > * + * { @apply mt-4; }
+  .lesson-prose h3 { @apply mt-8 text-lg font-semibold; }
+  .lesson-prose h4 { @apply mt-6 text-base font-semibold; }
+  .lesson-prose strong { @apply font-semibold text-mist-100; }
+  .lesson-prose a { @apply text-cyan-300 underline decoration-cyan-300/40 underline-offset-4 hover:decoration-cyan-300; }
+  .lesson-prose ul { @apply list-disc space-y-2 pl-6 marker:text-violet-400; }
+  .lesson-prose ol { @apply list-decimal space-y-2 pl-6 marker:text-violet-400; }
+  .lesson-prose :not(pre) > code {
+    @apply rounded-md border border-white/10 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[0.86em] text-cyan-200;
+  }
+  .lesson-prose blockquote { @apply border-l-2 border-violet-400/60 pl-4 text-mist-300 italic; }
+  .lesson-prose pre { @apply overflow-x-auto rounded-xl border border-white/10 bg-ink-900 p-4 font-mono text-sm; }
+
+  /* Shiki output */
+  .shiki-block pre { @apply m-0 overflow-x-auto bg-transparent! p-4 font-mono text-[0.84rem] leading-6; }
+  .shiki-block code { counter-reset: line; display: grid; }
+  .shiki-block .line { @apply relative block px-2 -mx-2 rounded transition-colors duration-200; }
+  .shiki-block .line::before {
+    counter-increment: line;
+    content: counter(line);
+    @apply mr-4 inline-block w-6 text-right text-mist-400/40 select-none;
+  }
+  .shiki-block[data-focus] .line { @apply opacity-40; }
+  .shiki-block[data-focus] .line.is-focused { @apply bg-violet-500/10 opacity-100; }
+}

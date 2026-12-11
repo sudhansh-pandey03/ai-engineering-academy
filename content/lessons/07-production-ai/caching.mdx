@@ -1,0 +1,176 @@
+---
+title: "Caching"
+description: "Reuse work: response caches, embedding caches, prompt caching."
+phase: "phase-07"
+order: 10
+duration: 20
+objectives:
+  - "Identify which work in an AI pipeline can safely be reused"
+  - "Build a TTL answer cache with correct invalidation keys"
+  - "Enable provider-side prompt caching and verify that it works"
+milestone: "Production-ready"
+---
+
+<What>
+
+You will add three layers of caching: an **answer cache** for repeated questions (`app/cache.py`), an **embedding cache** for repeated queries, and **prompt caching** on the Claude API, which reuses the processed prefix of your prompts between requests.
+
+</What>
+
+<Why>
+
+Employees ask the same questions over and over: "how many leave days?" is asked hundreds of times. Regenerating an identical answer each time wastes money and seconds. And every request resends the same long system prompt. Caching cuts cost and latency together, as long as you never serve a stale or wrong answer.
+
+</Why>
+
+<Analogy title="A café's busy morning">
+
+A café brews a big pot of the most popular coffee instead of making each cup from scratch (answer cache), keeps beans pre-ground (embedding cache), and keeps the espresso machine warmed up between orders (prompt caching). And when the beans change, the old pot gets poured away (invalidation).
+
+</Analogy>
+
+<Technical>
+
+- **Answer cache**: key = hash of the normalised question + document scope + prompt version + model + **index version**. If any of these change, the key changes, and stale answers can't be served. Expire entries after a TTL anyway.
+- **Embedding cache**: embedding the same query text twice gives the same vector. Cache it in memory.
+- **Prompt caching (Claude API)**: requests that start with the same prefix (system prompt, tools, examples) can reuse it. Cached reads cost a small fraction of normal input tokens and reduce time to first token. Writing to the cache costs slightly more than normal input (1.25× for the default 5-minute lifetime).
+  - Enable it with a top-level `cache_control={"type": "ephemeral"}` on the request.
+  - Keep the prefix **byte-identical**: no timestamps or request ids in the system prompt.
+  - The prefix must be long enough to cache (512 tokens on current Opus models).
+  - Verify with `usage.cache_read_input_tokens`.
+- **What not to cache**: responses containing personal data for other users, and anything scoped by user permissions unless the permission scope is part of the key.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+**Performance** gains a cache layer in front of the Answer Engine, and the LLM Client turns on prompt caching.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/cache.py"
+  code={String.raw`import hashlib
+import time
+from collections import OrderedDict
+from threading import Lock
+from typing import Any
+
+
+class TTLCache:
+    def __init__(self, max_items: int = 500, ttl_seconds: float = 3600) -> None:
+        self.max_items, self.ttl = max_items, ttl_seconds
+        self._data: OrderedDict[str, tuple[float, Any]] = OrderedDict()
+        self._lock = Lock()
+
+    def get(self, key: str) -> Any | None:
+        with self._lock:
+            item = self._data.get(key)
+            if item is None:
+                return None
+            expires, value = item
+            if expires < time.monotonic():
+                del self._data[key]
+                return None
+            self._data.move_to_end(key)
+            return value
+
+    def set(self, key: str, value: Any) -> None:
+        with self._lock:
+            self._data[key] = (time.monotonic() + self.ttl, value)
+            self._data.move_to_end(key)
+            while len(self._data) > self.max_items:
+                self._data.popitem(last=False)
+
+
+def cache_key(*parts: str) -> str:
+    return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()`}
+  steps={[
+    { lines: "8-12", text: "A small in-memory cache: a maximum size, a time-to-live, an ordered dict for least-recently-used eviction, and a lock for thread safety." },
+    { lines: "14-24", text: "get() returns None for missing or expired entries (deleting expired ones), and marks hits as recently used." },
+    { lines: "26-31", text: "set() stores the value with its expiry time and evicts the least recently used entries beyond max_items." },
+    { lines: "34-35", text: "Keys are hashes of all the parts that affect the answer, joined with a separator character that can't appear in normal text." }
+  ]}
+/>
+
+<CodeWalkthrough
+  filename="Using the caches (rag.py, embeddings.py, llm.py)"
+  code={String.raw`# rag.py
+answer_cache = TTLCache(max_items=500, ttl_seconds=3600)
+
+key = cache_key(normalise_question(question).lower(), document_id or "*", PROMPT_VERSION, settings.llm_model, str(store.version))
+if (cached := answer_cache.get(key)) is not None:
+    return cached
+# ... run the pipeline ...
+if answer.confidence != "low":
+    answer_cache.set(key, answer)
+
+# embeddings.py
+@lru_cache(maxsize=2048)
+def _embed_query_cached(question: str) -> tuple[float, ...]:
+    return tuple(embed_texts([question])[0])
+
+
+def embed_query(question: str) -> list[float]:
+    return list(_embed_query_cached(question))
+
+# llm.py, on every messages.create / parse / stream call:
+cache_control={"type": "ephemeral"},`}
+  steps={[
+    { lines: "2", text: "One answer cache for the process: up to 500 answers for an hour." },
+    { lines: "4-6", text: "The key includes everything that changes the answer. store.version is a counter the vector store increments on every upsert or delete, so new documents invalidate old answers automatically." },
+    { lines: "8-9", text: "Only cache confident answers, so a temporary retrieval problem isn't frozen in place for an hour." },
+    { lines: "12-18", text: "Repeated query texts skip the embedding model. The cache stores an immutable tuple; callers get a fresh list, so nobody can modify the cached vector by accident." },
+    { lines: "21", text: "Top-level cache_control turns on automatic prompt caching for the stable prefix: system prompt, tools and examples." }
+  ]}
+/>
+
+<Code
+  filename="Verify prompt caching (two identical requests in a row)"
+  code={String.raw`log_event("llm_usage", ..., cache_read=response.usage.cache_read_input_tokens, cache_write=response.usage.cache_creation_input_tokens)
+# first request:  cache_write > 0, cache_read == 0
+# second request: cache_read > 0   <- the system prompt was reused`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/cache.py`, add a `version` counter to `VectorStore` (incremented in `upsert` and `delete_document`), and cache answers in `answer_question()`.
+2. Ask the same question twice: the second response should be near-instant, with no `generate` span.
+3. Upload a new document, ask again, and confirm the cache missed because the version changed.
+4. Add `cache_control` to your model calls and log cache reads and writes. Confirm reads on the second request.
+5. Commit: `git commit -m "Answer, embedding and prompt caching"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Cache keys that omit the prompt version, model or index version.", fix: "Include everything that affects the answer." },
+    { mistake: "Timestamps or ids in the system prompt.", fix: "Keep the cached prefix byte-identical; put volatile data later." },
+    { mistake: "Caching answers across users with different permissions.", fix: "Include the permission scope in the key, or don't cache." },
+    { mistake: "Assuming prompt caching works without checking.", fix: "Verify with cache_read_input_tokens in usage." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why include the index version in the answer cache key?", options: ["For sorting", "So answers are recomputed after documents change", "To shorten keys", "Prompt caching needs it"], answer: 1, explain: "New or deleted documents can change correct answers." },
+    { q: "What breaks prompt caching?", options: ["A stable system prompt", "Any change in the prefix, such as a timestamp in the system prompt", "Long prompts", "Using tools"], answer: 1, explain: "Caching is a prefix match; any byte change invalidates it." },
+    { q: "How do you confirm a prompt cache hit?", options: ["Response is shorter", "usage.cache_read_input_tokens is greater than 0", "stop_reason is cached", "The HTTP status"], answer: 1, explain: "Usage reports cache reads and writes." }
+  ]}
+/>
+
+<Integration>
+
+Repeated work is now reused safely at three levels. Next you'll measure what everything costs and reduce it deliberately: **cost optimization**.
+
+</Integration>

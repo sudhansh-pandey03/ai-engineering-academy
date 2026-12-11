@@ -1,0 +1,129 @@
+---
+title: "What is RAG?"
+description: "Retrieval Augmented Generation: answering from your own documents."
+phase: "phase-05"
+order: 1
+duration: 20
+objectives:
+  - "Explain Retrieval-Augmented Generation and the problem it solves"
+  - "Describe the ingestion and query pipelines step by step"
+  - "Document the assistant's RAG architecture"
+milestone: "Document Q&A"
+---
+
+<What>
+
+You will learn **Retrieval-Augmented Generation (RAG)**: retrieving relevant passages from your documents at question time and giving them to the model as context, so it answers from *your* knowledge. You'll document the full design in `docs/architecture.md`.
+
+</What>
+
+<Why>
+
+LLMs don't know your company's documents, can't know anything written after their training, and can invent plausible answers. RAG fixes all three without training anything: knowledge stays in documents you control, updates are instant (re-index a file), and answers can cite their sources. It's the most widely deployed pattern in AI engineering, and the heart of your capstone.
+
+</Why>
+
+<Analogy title="An open-book exam">
+
+A closed-book exam tests what the student memorised, and under pressure they may make things up. RAG turns it into an open-book exam: before answering, the student looks up the relevant pages and answers from them, quoting the page. Their skill (the LLM) is the same; their accuracy and honesty improve dramatically.
+
+</Analogy>
+
+<Technical>
+
+RAG has two pipelines:
+
+- **Ingestion** (offline, once per document): upload → parse → clean → chunk → embed → store. You built chunking, embedding and storage in Phase 4.
+- **Query** (online, every question): embed question → retrieve candidates → rerank → build context → generate a grounded answer → attach citations.
+
+Key properties:
+
+- **Grounding**: the model is instructed to answer *only* from the provided context and to say when it doesn't know.
+- **Freshness and control**: updating knowledge means re-ingesting a document, not retraining a model. Deleting a document removes its knowledge.
+- **Traceability**: every answer can point to the chunks it used.
+- **Failure modes** live in both halves: bad parsing or chunking (ingestion), missed passages (retrieval), and ignoring or misreading context (generation). You'll evaluate each separately.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Phase 5 connects the components you already have (Prompt Engine, Embedder, Vector Store, LLM Client) and adds **Ingestion**, the **Retriever** and the **Answer Engine**.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  lang="markdown"
+  filename="knowledge-assistant/docs/architecture.md"
+  code={String.raw`# Architecture: AI Knowledge Assistant
+
+## Ingestion pipeline (POST /documents/upload)
+
+1. Validate the upload (type, size).
+2. Parse: extract text per page (app/parsers.py).
+3. Clean: fix whitespace, hyphenation, repeated headers (app/cleaning.py).
+4. Chunk: paragraph-aware chunks with overlap and page metadata (app/chunking.py).
+5. Embed: batch-embed chunks with the local embedding model (app/embeddings.py).
+6. Store: upsert into the Chroma collection with deterministic ids (app/vector_store.py).
+
+## Query pipeline (POST /ask)
+
+1. Validate and normalise the question (app/prompts.py).
+2. Retrieve: embed the question, fetch the top candidates (app/retrieval.py).
+3. Rerank: score candidates with a cross-encoder, keep the best few (app/rerank.py).
+4. Build context: number sources, respect a token budget (app/context.py).
+5. Generate: grounded answer with structured output (app/rag.py, app/llm.py).
+6. Cite: map source numbers to file and page (app/rag.py).
+
+## Principles
+
+- Answers come only from retrieved context; otherwise the assistant says it doesn't know.
+- Retrieved text is untrusted data, never instructions.
+- Every stage is testable on its own and logged with timings.`}
+  steps={[
+    { lines: "3-10", text: "The ingestion pipeline: six steps, each owned by one module. Running it twice on the same file must give the same result." },
+    { lines: "12-19", text: "The query pipeline. Each step narrows or transforms data: thousands of chunks → a few candidates → a small numbered context → one cited answer." },
+    { lines: "21-25", text: "Design principles that later lessons implement and Phase 7 enforces." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `docs/architecture.md` with both pipelines.
+2. Trace one question by hand: "How many days of leave do new hires get?" Write what each query step outputs.
+3. For each step, write one thing that could go wrong and how you'd notice.
+4. Commit: `git commit -m "Document RAG architecture"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Thinking RAG means fine-tuning the model on your documents.", fix: "RAG supplies knowledge at query time; the model's parameters don't change." },
+    { mistake: "Judging RAG only by the final answer.", fix: "Evaluate retrieval and generation separately to find where failures happen." },
+    { mistake: "Skipping the 'I don't know' path.", fix: "Grounded systems must decline when context lacks the answer." },
+    { mistake: "Stuffing whole documents into the prompt instead of retrieving.", fix: "Retrieve focused passages: cheaper, faster and easier to cite." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What does the 'retrieval' in RAG do?", options: ["Retrains the model", "Finds relevant passages from your documents for each question", "Downloads the model", "Caches answers"], answer: 1, explain: "Relevant context is fetched at query time and given to the model." },
+    { q: "How do you update the assistant's knowledge in a RAG system?", options: ["Retrain the LLM", "Re-ingest the changed documents", "Change the system prompt", "Increase max_tokens"], answer: 1, explain: "Knowledge lives in the index; re-indexing updates it." },
+    { q: "Which belongs to the ingestion pipeline?", options: ["Reranking", "Parsing and chunking documents", "Generating answers", "Citations"], answer: 1, explain: "Ingestion prepares documents; the rest happens per question." }
+  ]}
+/>
+
+<Integration>
+
+`docs/architecture.md` describes both pipelines, step by step and module by module. Next you'll build the entry point of ingestion: a **document upload** endpoint.
+
+</Integration>

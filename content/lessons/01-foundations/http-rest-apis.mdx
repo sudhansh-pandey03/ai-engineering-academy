@@ -1,0 +1,128 @@
+---
+title: "HTTP and REST APIs"
+description: "How clients and servers talk, and your first FastAPI endpoint."
+phase: "phase-01"
+order: 4
+duration: 30
+objectives:
+  - "Describe an HTTP request (method, path, headers, body) and response (status, body)"
+  - "Design RESTful routes for a document resource"
+  - "Build and run a FastAPI server with health and document endpoints"
+milestone: "Backend foundation"
+---
+
+<What>
+
+You will learn how HTTP works and build the first version of your assistant's backend: a **FastAPI** server with `GET /health`, `GET /documents` and `GET /documents/document_id`, where the last segment is a path parameter.
+
+</What>
+
+<Why>
+
+Every AI product is a client talking to a server: browsers to your backend, your backend to the model API, your backend to the vector database. All of these speak HTTP. Calling an LLM API later will feel familiar because it's the same pattern you build here, just with a different server on the other end.
+
+</Why>
+
+<Analogy title="A restaurant order">
+
+The client is a diner and the server is the kitchen. The **method** is the kind of request (GET = "bring me", POST = "here's a new order", DELETE = "cancel"). The **path** is the menu item (`/documents/handbook`). **Headers** are notes on the order slip ("no nuts", "reply in JSON"). The kitchen replies with a **status code** (200 "here you go", 404 "we don't have that", 500 "the kitchen caught fire") and the dish itself, the **body**.
+
+</Analogy>
+
+<Technical>
+
+- **Methods**: `GET` reads, `POST` creates or triggers an action, `PUT`/`PATCH` update, `DELETE` removes. `GET` must not change data.
+- **Status codes**: `2xx` success (200 OK, 201 Created), `4xx` client error (400 Bad Request, 404 Not Found, 422 Unprocessable), `5xx` server error.
+- **REST** organises an API around **resources** (nouns) such as `/documents` and `/documents/handbook`, and uses methods as verbs.
+- **FastAPI** maps a method + path to a Python function with decorators like `@app.get("/health")`, converts return values to JSON automatically, and generates interactive docs at `/docs`.
+- **Uvicorn** is the server process that runs your FastAPI app and listens on a port.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+This is the birth of the **API Server**, the front door of your system. Every future capability (asking questions, uploading documents, running the agent) will be a route on this server.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/main.py"
+  code={String.raw`from fastapi import FastAPI, HTTPException
+
+from app.documents import Document, DocumentLibrary
+
+app = FastAPI(title="AI Knowledge Assistant", version="0.1.0")
+
+library = DocumentLibrary()
+library.add(Document(id="handbook", title="Employee Handbook", text="New hires receive 20 days of paid leave."))
+library.add(Document(id="it-guide", title="IT Guide", text="Reset your VPN password from the IT portal."))
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok"}
+
+
+@app.get("/documents")
+def list_documents() -> list[dict]:
+    return [{"id": d.id, "title": d.title, "words": d.word_count()} for d in library.all()]
+
+
+@app.get("/documents/{document_id}")
+def get_document(document_id: str) -> dict:
+    doc = library.get(document_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return {"id": doc.id, "title": doc.title, "text": doc.text}`}
+  steps={[
+    { lines: "1-5", text: "Import FastAPI and your library, then create the app object. The title and version appear in the auto-generated docs." },
+    { lines: "7-9", text: "A module-level library seeded with two documents. In Phase 4 this is replaced by a real vector store." },
+    { lines: "12-14", text: "The health endpoint. Load balancers and deployment platforms call it to check the service is alive. It must be fast and dependency-free." },
+    { lines: "17-19", text: "GET /documents returns a list. FastAPI serialises the list of dicts to a JSON array automatically." },
+    { lines: "22-27", text: "{document_id} in the path becomes a function argument. If the document is missing, raise HTTPException(404) instead of returning null: correct REST semantics." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Install the packages: `pip install fastapi uvicorn` (you'll pin versions in lesson 8).
+2. Save the code as `app/main.py`, then run `uvicorn app.main:app --reload` from the project folder.
+3. Open `http://localhost:8000/health`, then `/documents` and `/documents/handbook`.
+4. Visit `/documents/nope` and confirm you get a 404 with a JSON `detail`.
+5. Open `http://localhost:8000/docs` and use the interactive Swagger UI to call each endpoint.
+6. Try it from a terminal: `curl -i http://localhost:8000/health` (the `-i` shows the status line and headers).
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Returning 200 with an error message in the body.", fix: "Use proper status codes (404, 400, 422) so clients and monitoring can detect failures." },
+    { mistake: "Using GET for actions that change data.", fix: "GET must be safe to repeat. Use POST, PUT or DELETE for changes." },
+    { mistake: "Putting verbs in paths like /getDocuments.", fix: "Use nouns for resources (/documents) and let the HTTP method be the verb." },
+    { mistake: "Running uvicorn main:app from the wrong folder.", fix: "Run from the project root and use the module path app.main:app." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Which status code should GET /documents/unknown-id return?", options: ["200", "201", "404", "500"], answer: 2, explain: "404 Not Found means the resource doesn't exist. 500 would wrongly blame the server." },
+    { q: "In REST, what does a path like /documents/handbook identify?", options: ["An action to perform", "A specific resource", "A server function name", "A database query"], answer: 1, explain: "Paths identify resources (nouns); the HTTP method says what to do with them." },
+    { q: "What does FastAPI do with a dict returned from a route function?", options: ["Prints it", "Serialises it to a JSON response", "Stores it in a database", "Ignores it"], answer: 1, explain: "FastAPI converts return values to JSON with the right Content-Type header." }
+  ]}
+/>
+
+<Integration>
+
+`app/main.py` is now the entry point of your assistant. Right now it serves documents from memory; over the coming phases it will gain `POST /ask`, streaming answers, document uploads and the agent endpoint. Next, you'll make request and response data explicit and validated with JSON schemas.
+
+</Integration>

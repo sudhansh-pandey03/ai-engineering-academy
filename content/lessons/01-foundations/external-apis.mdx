@@ -1,0 +1,167 @@
+---
+title: "Working with External APIs"
+description: "Call third-party APIs safely with timeouts, retries and error handling."
+phase: "phase-01"
+order: 10
+duration: 30
+objectives:
+  - "Call an external HTTP API asynchronously with httpx"
+  - "Apply timeouts, bounded retries with backoff, and status-code handling"
+  - "Share one client across the app using FastAPI's lifespan"
+milestone: "Backend foundation"
+---
+
+<What>
+
+You will build a reusable, async **HTTP client** for calling third-party APIs: one shared connection pool, sensible timeouts, retries for transient failures, and clear errors for everything else.
+
+</What>
+
+<Why>
+
+Your assistant depends on services you don't control: the LLM provider, possibly an embedding API, any tools the agent calls. Networks fail, providers rate-limit, servers hiccup. Code that assumes every call succeeds instantly will hang, crash or hammer a struggling service. These habits (timeouts, bounded retries, explicit error handling) are exactly how professional SDKs, including the LLM SDK you'll use next phase, behave internally.
+
+</Why>
+
+<Analogy title="Calling a busy support line">
+
+You don't wait on hold forever: you hang up after a while (**timeout**). If the line is busy, you try again in a minute, then in two (**retry with backoff**), but not a hundred times. If they tell you "that account doesn't exist", calling back won't change the answer (**don't retry 4xx errors**).
+
+</Analogy>
+
+<Technical>
+
+- **httpx.AsyncClient** is an async HTTP client. Reuse one instance so TCP and TLS connections are pooled; creating a client per request is slow.
+- **Timeouts**: always set one. httpx distinguishes connect, read, write and pool timeouts.
+- **Retry only transient errors**: connection failures, `429 Too Many Requests` and `5xx`. Retrying `400`/`401`/`404` wastes time because the answer won't change.
+- **Exponential backoff** (0.5 s, 1 s, 2 s…) gives the service room to recover; honour a `Retry-After` header when present.
+- `response.raise_for_status()` turns 4xx/5xx into exceptions you can handle.
+- FastAPI's **lifespan** handler creates shared resources at startup and closes them at shutdown.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The shared client is infrastructure for the **API Server**: anything that talks to the outside world goes through it, which also gives you one place to add logging and tracing in Phase 7.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/http_client.py"
+  code={String.raw`import asyncio
+
+import httpx
+
+RETRYABLE = {429, 500, 502, 503, 504}
+
+
+class ExternalAPIError(Exception):
+    pass
+
+
+async def get_json(client: httpx.AsyncClient, url: str, *, attempts: int = 3) -> dict:
+    delay = 0.5
+    for attempt in range(1, attempts + 1):
+        try:
+            response = await client.get(url)
+            if response.status_code in RETRYABLE and attempt < attempts:
+                retry_after = float(response.headers.get("retry-after", delay))
+                await asyncio.sleep(retry_after)
+                delay *= 2
+                continue
+            response.raise_for_status()
+            return response.json()
+        except httpx.TransportError as exc:
+            if attempt == attempts:
+                raise ExternalAPIError(f"Network error calling {url}: {exc}") from exc
+            await asyncio.sleep(delay)
+            delay *= 2
+        except httpx.HTTPStatusError as exc:
+            raise ExternalAPIError(f"{url} returned {exc.response.status_code}") from exc
+    raise ExternalAPIError(f"Gave up on {url} after {attempts} attempts")
+
+
+def create_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0), follow_redirects=True)`}
+  steps={[
+    { lines: "5", text: "The status codes worth retrying: rate limiting (429) and server-side failures (5xx). Everything else fails fast." },
+    { lines: "8-9", text: "One custom exception type, so callers can catch 'the external service failed' without knowing httpx details." },
+    { lines: "12-21", text: "A bounded retry loop. On a retryable status it waits (honouring Retry-After when sent), doubles the delay and tries again, at most 'attempts' times." },
+    { lines: "22-23", text: "Any other status: raise_for_status() raises for 4xx/5xx, otherwise parse and return the JSON body." },
+    { lines: "24-28", text: "TransportError covers timeouts and connection failures. Retry those too, and wrap the final failure with a readable message." },
+    { lines: "29-30", text: "A non-retryable HTTP error (like 404) becomes ExternalAPIError immediately. 'from exc' keeps the original traceback for debugging." },
+    { lines: "34-35", text: "The client factory: 10-second overall timeout, 3 seconds to connect. One instance is shared app-wide." }
+  ]}
+/>
+
+Create the client once with FastAPI's lifespan, and use it in a route:
+
+<Code
+  filename="knowledge-assistant/app/main.py (excerpt)"
+  code={String.raw`from contextlib import asynccontextmanager
+
+from app.http_client import ExternalAPIError, create_client, get_json
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.http = create_client()
+    yield
+    await app.state.http.aclose()
+
+
+app = FastAPI(title="AI Knowledge Assistant", version="0.1.0", lifespan=lifespan)
+
+
+@app.get("/demo/quote")
+async def demo_quote() -> dict:
+    try:
+        return await get_json(app.state.http, "https://httpbin.org/json")
+    except ExternalAPIError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))`}
+/>
+
+A failing upstream service becomes **502 Bad Gateway**: honest about whose fault it is.
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Save `app/http_client.py` and add the lifespan and demo route to `app/main.py`.
+2. Call `/demo/quote` and see JSON fetched from the public test service httpbin.org.
+3. Change the URL to `https://httpbin.org/status/503` and watch the retries (add a `print` in the loop), then the 502.
+4. Change it to `https://httpbin.org/status/404` and confirm there are **no** retries.
+5. Commit on your branch, merge it into main, and push. Phase 1 is complete.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "No timeout on external calls.", fix: "Always configure timeouts; a hung upstream service will otherwise hang your request indefinitely." },
+    { mistake: "Retrying every error forever.", fix: "Retry only transient failures, with a small maximum and exponential backoff." },
+    { mistake: "Creating a new client inside each request.", fix: "Create one client at startup (lifespan) and reuse its connection pool." },
+    { mistake: "Leaking upstream error details or keys into your responses.", fix: "Return a clear, generic error to users and log the details server-side." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Which response should NOT be retried?", options: ["503 Service Unavailable", "429 Too Many Requests", "404 Not Found", "A connection timeout"], answer: 2, explain: "404 means the resource doesn't exist; retrying won't change that." },
+    { q: "Why use exponential backoff between retries?", options: ["To finish faster", "To give a struggling service time to recover instead of hammering it", "Because HTTP requires it", "To avoid timeouts"], answer: 1, explain: "Increasing gaps reduce load on the failing service and raise the chance the next attempt succeeds." },
+    { q: "What status should your API return when an upstream dependency fails?", options: ["200", "404", "502 Bad Gateway", "401"], answer: 2, explain: "502 signals that your server received an invalid response from an upstream server." }
+  ]}
+/>
+
+<Integration>
+
+**Milestone reached: Backend foundation.** Your repository now has a versioned, configured FastAPI service with typed schemas, async handlers and a resilient HTTP client. In Phase 2 you'll learn how LLMs work and connect one to this backend. The official LLM SDK applies the same timeout and retry ideas you just implemented by hand.
+
+</Integration>

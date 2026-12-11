@@ -1,0 +1,140 @@
+---
+title: "Metadata Filtering"
+description: "Narrow searches by source, date or type before ranking."
+phase: "phase-04"
+order: 9
+duration: 20
+objectives:
+  - "Explain why semantic search needs structured filters"
+  - "Filter vector searches by metadata with Chroma's where clauses"
+  - "Design metadata that supports the filters you'll need"
+milestone: "Searchable knowledge"
+---
+
+<What>
+
+You will add **metadata filters** to `VectorStore.search()`, so you can ask "the closest chunks, but only from the IT guide" or "only HR documents". Then you'll plan which metadata every chunk should carry.
+
+</What>
+
+<Why>
+
+Similarity alone can't express hard constraints. A question about "this document" must only search that document. A user in the HR team might only be allowed to see some sources. An outdated policy shouldn't compete with the current one. Filters turn these rules into guarantees instead of hoping the ranking gets them right.
+
+</Why>
+
+<Analogy title="Shopping with filters">
+
+On a shopping site, you search "comfortable running shoes" (semantic), then tick "size 42" and "in stock" (filters). The filters aren't suggestions: a size 44 should never appear, however comfortable. Metadata filters are those checkboxes for your knowledge base.
+
+</Analogy>
+
+<Technical>
+
+- Chroma's `where` parameter filters on metadata **before** ranking by similarity.
+- Operators include `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in` and `$nin`, combined with `$and` and `$or`. A plain value means equality.
+- Metadata values must be simple types (strings, numbers, booleans). Store tags as separate boolean fields, or a delimited string, rather than lists.
+- **Design metadata for queries you'll actually run**: document id (per-document questions), source type, category or team (scoping and access), dates or versions (freshness).
+- Filters are **also a security tool**: enforce access rules in the filter, not in the prompt.
+- Very selective filters can return fewer than k results. That's correct behaviour, so handle it.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Vector Store** gains scoped search. The Retriever in Phase 5 will use it to answer questions about a single uploaded document.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/vector_store.py (change)"
+  code={String.raw`    def search(
+        self,
+        query_embedding: list[float],
+        k: int = 5,
+        where: dict | None = None,
+    ) -> list[dict]:
+        result = self.collection.query(
+            query_embeddings=[query_embedding],
+            n_results=k,
+            where=where or None,
+            include=["documents", "metadatas", "distances"],
+        )
+        return [
+            {"id": id_, "text": text, "metadata": meta, "score": round(1 - dist, 4)}
+            for id_, text, meta, dist in zip(
+                result["ids"][0], result["documents"][0], result["metadatas"][0], result["distances"][0]
+            )
+        ]`}
+  steps={[
+    { lines: "1-6", text: "A new optional where argument. Callers that don't filter keep working unchanged." },
+    { lines: "10", text: "Passed straight to Chroma; an empty dict becomes None, because Chroma rejects an empty filter." },
+    { lines: "13-18", text: "Results have the same shape as before, now restricted to records matching the filter." }
+  ]}
+/>
+
+<Code
+  filename="Examples"
+  code={String.raw`query = embed_query("How do I reset my password?")
+
+# Only chunks from one document
+store.search(query, where={"document_id": "it-guide"})
+
+# Only HR or IT categories
+store.search(query, where={"category": {"$in": ["hr", "it"]}})
+
+# Combine conditions
+store.search(query, where={"$and": [{"category": "hr"}, {"year": {"$gte": 2025}}]})`}
+/>
+
+Update the indexing script so chunks carry a `category` (store the first tag, because metadata values can't be lists):
+
+<Code
+  filename="knowledge-assistant/scripts/index_notes.py (change)"
+  code={String.raw`metadatas=[
+    {"document_id": doc["id"], "title": doc["title"], "chunk": i, "category": doc["metadata"]["tags"][0]}
+    for i in range(len(chunks))
+],`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add the `where` parameter and the `category` metadata, then re-index.
+2. Search for a password question with and without `where={"document_id": "handbook"}`. Explain the difference.
+3. Write down the metadata your assistant will need in Phase 5 (document id, filename, page number, chunk index, upload time) and which features use each.
+4. Commit: `git commit -m "Support metadata filters in search"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Enforcing access rules in the prompt ('only use HR documents').", fix: "Enforce them with filters, so restricted chunks never reach the model." },
+    { mistake: "Storing lists or nested objects as metadata.", fix: "Use flat, simple values that the database can filter on." },
+    { mistake: "Adding metadata only after documents are indexed.", fix: "Plan it up front; adding it later means re-indexing." },
+    { mistake: "Assuming you always get k results.", fix: "Filters can leave fewer matches; handle short or empty results." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "When are metadata filters applied?", options: ["After the LLM answers", "Restricting candidates in the vector search", "Only on ingestion", "In the system prompt"], answer: 1, explain: "where clauses constrain which records can be returned." },
+    { q: "Which filter returns chunks from the HR or IT categories?", options: ["{\"category\": \"hr,it\"}", "{\"category\": {\"$in\": [\"hr\", \"it\"]}}", "{\"$or\": \"hr\"}", "{\"category\": {\"$gt\": \"hr\"}}"], answer: 1, explain: "$in matches any value in the list." },
+    { q: "Where should document access rules be enforced?", options: ["In the prompt", "In retrieval filters, before content reaches the model", "In the frontend only", "Nowhere"], answer: 1, explain: "If restricted text never reaches the model, it can't leak." }
+  ]}
+/>
+
+<Integration>
+
+Searches can now be scoped by document, category or any metadata you store. One question remains: how does the database search millions of vectors quickly? Next: **vector indexing**.
+
+</Integration>

@@ -1,0 +1,128 @@
+---
+title: "Reranking"
+description: "Reorder candidates with a more precise model."
+phase: "phase-05"
+order: 9
+duration: 20
+objectives:
+  - "Contrast bi-encoder retrieval with cross-encoder reranking"
+  - "Add a cross-encoder reranker to the query pipeline"
+  - "Weigh reranking's quality gain against its latency"
+milestone: "Document Q&A"
+---
+
+<What>
+
+You will add `app/rerank.py`: a **cross-encoder** model that reads the question and each candidate chunk *together* and scores how well the chunk answers it. The best few go into the context.
+
+</What>
+
+<Why>
+
+Embedding search is fast because question and chunks are embedded separately, but that also makes it approximate. It finds passages on the right topic, not necessarily the one with the answer. A reranker is slower but much more precise. Two stages (fast and broad, then slow and precise) give you both speed and accuracy.
+
+</Why>
+
+<Analogy title="CV screening, then interviews">
+
+Recruiters screen hundreds of CVs quickly by keywords and experience (retrieval), producing a shortlist. Then interviews look at each shortlisted candidate in depth against the actual job (reranking). You'd never interview everyone, and you'd never hire from CVs alone.
+
+</Analogy>
+
+<Technical>
+
+- **Bi-encoder** (your embedding model): encodes question and chunk independently; similarity is a vector comparison. Chunk vectors are precomputed, so search is fast.
+- **Cross-encoder**: takes (question, chunk) as one input, so attention can compare every question word with every chunk word. It's far more accurate for relevance, but must run once per pair at query time.
+- **Pipeline**: retrieve about 12 candidates → rerank → keep the top 4 or so for the context.
+- `cross-encoder/ms-marco-MiniLM-L-6-v2` is small and was trained on search relevance data; it runs on a CPU in tens of milliseconds for a dozen pairs.
+- Its scores are **unbounded logits**, not similarities. Use them for ordering, not as absolute thresholds.
+- Measure the effect: reranking should raise the rank of the correct chunk in your evaluations (lesson 12).
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Retriever** becomes two-stage: vector search for recall, then cross-encoder reranking for precision.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/rerank.py"
+  code={String.raw`from functools import lru_cache
+
+from sentence_transformers import CrossEncoder
+
+from app.retrieval import RetrievedChunk
+
+RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
+
+@lru_cache
+def get_reranker() -> CrossEncoder:
+    return CrossEncoder(RERANK_MODEL)
+
+
+def rerank(question: str, chunks: list[RetrievedChunk], top_n: int = 4) -> list[RetrievedChunk]:
+    if not chunks:
+        return []
+    scores = get_reranker().predict([(question, chunk.text) for chunk in chunks])
+    ranked = sorted(zip(chunks, scores), key=lambda pair: pair[1], reverse=True)
+    return [chunk for chunk, _ in ranked[:top_n]]`}
+  steps={[
+    { lines: "3", text: "CrossEncoder ships with sentence-transformers, which you already installed. No new dependency." },
+    { lines: "7-12", text: "The model name and a cached loader, the same pattern as the embedder. It downloads once (about 90 MB)." },
+    { lines: "15-17", text: "No candidates, no work." },
+    { lines: "18", text: "Score every (question, chunk) pair in one batch. Each score reflects how well that chunk answers that question." },
+    { lines: "19-20", text: "Sort by score, best first, and keep the top_n chunks for the context." }
+  ]}
+/>
+
+<Code
+  filename="Compare the two orders"
+  code={String.raw`question = "Can I carry over unused leave?"
+candidates = retrieve(question, VectorStore())
+print([c.page for c in candidates[:4]])                      # vector order
+print([c.page for c in rerank(question, candidates, 4)])     # reranked order`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/rerank.py` and compare the vector order and reranked order for five questions.
+2. Time it: `time.perf_counter()` around `rerank()` with 12 candidates. Note the cost in milliseconds.
+3. Find a question where the reranker moves the right chunk into the top 4. That's the gain you're paying for.
+4. Commit: `git commit -m "Add cross-encoder reranker"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Reranking thousands of chunks.", fix: "Rerank only the small candidate set from retrieval." },
+    { mistake: "Treating cross-encoder scores as probabilities.", fix: "They're relative scores; use them for ordering." },
+    { mistake: "Adding reranking without measuring.", fix: "Check retrieval metrics with and without it." },
+    { mistake: "Loading the model per request.", fix: "Cache the model like the embedder." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why is a cross-encoder more accurate than embedding similarity?", options: ["It uses bigger vectors", "It reads the question and chunk together, comparing them directly", "It uses the LLM", "It caches results"], answer: 1, explain: "Joint encoding allows word-level interaction between question and passage." },
+    { q: "Why not use a cross-encoder for the first-stage search?", options: ["It can't score text", "It must run per pair at query time, too slow for the whole collection", "It's inaccurate", "It requires GPUs"], answer: 1, explain: "Nothing can be precomputed, so it only scales to small candidate sets." },
+    { q: "In the pipeline, what does the reranker receive?", options: ["All chunks", "The retrieved candidates", "The final answer", "The system prompt"], answer: 1, explain: "Retrieve broadly, then rerank the shortlist." }
+  ]}
+/>
+
+<Integration>
+
+Your retriever is now two-stage: vector search, then reranking. The pieces are all built. Next you'll assemble them into the Answer Engine: **grounded generation**.
+
+</Integration>

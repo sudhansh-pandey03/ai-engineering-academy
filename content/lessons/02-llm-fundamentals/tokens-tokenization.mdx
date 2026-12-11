@@ -1,0 +1,124 @@
+---
+title: "Tokens and Tokenization"
+description: "How text is split into the units models actually read and bill."
+phase: "phase-02"
+order: 4
+duration: 20
+objectives:
+  - "Explain what tokens are and why models use sub-word pieces"
+  - "Estimate and precisely count tokens for a request"
+  - "Connect token counts to cost, limits and latency"
+milestone: "First AI response"
+---
+
+<What>
+
+You will learn what a **token** is, the unit an LLM reads and writes, and how to count tokens before you send a request. You'll create `app/tokens.py`, the helper your assistant uses to budget every request.
+
+</What>
+
+<Why>
+
+Everything about LLM usage is measured in tokens: the context window limit, the maximum answer length, the bill and much of the latency. If you can't reason about tokens, you can't predict cost, you'll hit limits by surprise, and you'll send far more text than you need to.
+
+</Why>
+
+<Analogy title="LEGO bricks for language">
+
+Models don't see letters or whole words. They see bricks from a fixed set of about a hundred thousand pieces. Common words are a single brick ("the", "answer"). Rare words get built from several smaller bricks ("tokenization" might be "token" + "ization"). Unusual strings such as IDs, code or other languages need many tiny bricks. You pay per brick, and the table only holds so many.
+
+</Analogy>
+
+<Technical>
+
+- A **tokenizer** maps text to a sequence of integer IDs from a fixed **vocabulary**, using a sub-word algorithm (byte-pair encoding and relatives). Frequent character sequences become single tokens.
+- Rule of thumb for English prose: **one token ≈ 4 characters ≈ 0.75 words**. Code, numbers, non-English text and unusual formatting use more tokens per character.
+- **Tokenizers differ between model families**, even between generations from the same provider. Never use one provider's tokenizer library to count another's tokens.
+- Requests are billed for **input tokens** (system prompt, history, retrieved context, question) and **output tokens** (the answer). Output tokens usually cost several times more, and are generated one at a time, so they dominate latency.
+- For exact counts, the Claude API provides a **token counting endpoint**: you send the same system prompt and messages you're about to send, and it returns `input_tokens` without generating anything.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+`app/tokens.py` belongs to the **LLM Client**. The context-window trimming in the next lesson, the RAG context builder in Phase 5 and the cost tracking in Phase 7 all build on it.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/tokens.py"
+  code={String.raw`import anthropic
+
+from app.config import settings
+
+CHARS_PER_TOKEN = 4  # rough average for English prose
+
+
+def estimate_tokens(text: str) -> int:
+    """Fast, offline estimate. Good for budgeting, not for billing."""
+    return max(1, len(text) // CHARS_PER_TOKEN)
+
+
+async def count_tokens(
+    client: anthropic.AsyncAnthropic,
+    messages: list[dict],
+    system: str | None = None,
+) -> int:
+    """Exact input token count from the API, without generating a reply."""
+    kwargs = {"model": settings.llm_model, "messages": messages}
+    if system:
+        kwargs["system"] = system
+    result = await client.messages.count_tokens(**kwargs)
+    return result.input_tokens`}
+  steps={[
+    { lines: "5", text: "The 4-characters-per-token rule of thumb, as a named constant rather than a magic number." },
+    { lines: "8-10", text: "estimate_tokens() is instant and free: perfect for quick checks such as 'is this document obviously too long?'. It can be off by 20% or more for code or other languages." },
+    { lines: "13-17", text: "count_tokens() takes the same messages and optional system prompt you plan to send, so the count matches the real request." },
+    { lines: "19-21", text: "Build the request arguments. settings.llm_model is added to your config in the Temperature and Sampling lesson; counts depend on the model's tokenizer." },
+    { lines: "22-23", text: "The SDK calls the counting endpoint, which returns input_tokens. It never generates text, so it is fast and cheap." }
+  ]}
+/>
+
+<Callout type="note">You'll install the `anthropic` package and set up credentials in the Model Inference lesson. Until then, use `estimate_tokens()` for the exercises.</Callout>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/tokens.py` with both functions.
+2. In a Python shell, compare `estimate_tokens()` for an English paragraph, a block of Python code and a long UUID. Which one's estimate is likely furthest from reality, and why?
+3. Calculate: a question of 50 tokens, a 300-token system prompt and 2,000 tokens of retrieved context. How many input tokens is that per request, and per 10,000 requests?
+4. Commit: `git commit -m "Add token estimation helpers"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Counting words or characters and calling them tokens.", fix: "Use the token counting endpoint for exact numbers, and treat character-based estimates as rough." },
+    { mistake: "Using another provider's tokenizer library to count Claude tokens.", fix: "Tokenizers differ between model families; count with the API of the model you call." },
+    { mistake: "Ignoring the system prompt and history in budgets.", fix: "Every token you send counts, not just the user's question." },
+    { mistake: "Forgetting output tokens.", fix: "Output tokens cost more and drive latency; cap them with max_tokens." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Roughly how many tokens is 400 characters of English prose?", options: ["10", "100", "400", "1,600"], answer: 1, explain: "About 4 characters per token: 400 / 4 = 100." },
+    { q: "Why might a UUID or code snippet use more tokens than its length suggests?", options: ["Code is billed double", "Rare character sequences are split into many small tokens", "Tokenizers skip code", "They don't; tokens equal characters"], answer: 1, explain: "Sub-word tokenizers have efficient tokens for common text; unusual strings fragment." },
+    { q: "Which tokens do you pay for in a request?", options: ["Only the answer", "Only the question", "Input tokens (everything sent) and output tokens (the answer)", "Only the system prompt"], answer: 2, explain: "Both directions are billed; output usually at a higher rate." }
+  ]}
+/>
+
+<Integration>
+
+`app/tokens.py` gives the assistant two ways to measure text: a free estimate and an exact count. Next you'll use them to keep conversations inside the model's **context window**.
+
+</Integration>

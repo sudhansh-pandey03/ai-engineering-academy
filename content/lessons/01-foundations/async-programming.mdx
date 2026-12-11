@@ -1,0 +1,129 @@
+---
+title: "Async Programming"
+description: "Serve many slow AI requests at once without blocking."
+phase: "phase-01"
+order: 6
+duration: 30
+objectives:
+  - "Explain the difference between blocking and non-blocking I/O"
+  - "Write async functions with async def and await"
+  - "Run independent operations concurrently with asyncio.gather"
+milestone: "Backend foundation"
+---
+
+<What>
+
+You will learn **async programming** in Python: how `async def`, `await` and the event loop let one process juggle many requests while each waits on the network, and how to run independent tasks concurrently with `asyncio.gather`.
+
+</What>
+
+<Why>
+
+AI systems spend most of their time *waiting*: for the model to generate (often seconds), for vector search, for an external API. With blocking code, a worker that waits does nothing else, so ten users mean ten waits in a row. With async, the waiting overlaps. That is the difference between an assistant that handles one user and one that handles a hundred on the same machine.
+
+</Why>
+
+<Analogy title="One chef, many pots">
+
+A blocking chef puts pasta on to boil and stares at it until it's done before starting the sauce. An async chef puts the pasta on, starts the sauce while the water heats, and checks the oven, always working on whatever is ready. There's still one chef (one thread), but no time is wasted standing still. `await` is the chef saying "this will take a while; I'll come back when it's ready".
+
+</Analogy>
+
+<Technical>
+
+- `async def f()` defines a **coroutine function**. Calling it returns a coroutine object; nothing runs until it is awaited.
+- `await something()` pauses *this* coroutine until the result is ready, handing control back to the **event loop**, which runs other coroutines meanwhile.
+- `asyncio.gather(a(), b(), c())` runs coroutines concurrently and returns their results in order.
+- Async helps with **I/O-bound** work (network, disk). It does not speed up CPU-bound work like heavy maths. Run that in a thread or process pool instead.
+- Never call blocking functions (like `time.sleep` or a sync HTTP client) inside `async def`: they freeze the whole loop. Use `await asyncio.sleep()` and async clients.
+- FastAPI runs `async def` routes on the event loop, and runs plain `def` routes in a thread pool so they don't block.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Concurrency is a property of the **API Server**. Every future model call, embedding request and tool call will be awaited, so the server stays responsive under load.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/main.py (excerpt)"
+  code={String.raw`import asyncio
+import time
+
+
+async def fake_llm_call(question: str) -> str:
+    await asyncio.sleep(2)  # stands in for a slow model API call
+    return f"Answer to: {question}"
+
+
+async def fake_vector_search(question: str) -> list[str]:
+    await asyncio.sleep(1)
+    return ["handbook", "it-guide"]
+
+
+@app.get("/demo/sequential")
+async def sequential() -> dict:
+    start = time.perf_counter()
+    answer = await fake_llm_call("vacation days")
+    sources = await fake_vector_search("vacation days")
+    return {"answer": answer, "sources": sources, "seconds": round(time.perf_counter() - start, 2)}
+
+
+@app.get("/demo/concurrent")
+async def concurrent() -> dict:
+    start = time.perf_counter()
+    answer, sources = await asyncio.gather(
+        fake_llm_call("vacation days"),
+        fake_vector_search("vacation days"),
+    )
+    return {"answer": answer, "sources": sources, "seconds": round(time.perf_counter() - start, 2)}`}
+  steps={[
+    { lines: "5-7", text: "An async function that simulates a 2-second model call. await asyncio.sleep yields control to the event loop; time.sleep here would block everything." },
+    { lines: "10-12", text: "A 1-second simulated search. Both functions are I/O-bound: they wait, they don't compute." },
+    { lines: "15-20", text: "Sequential: await one, then the other. Total ≈ 3 seconds because the waits add up." },
+    { lines: "23-30", text: "Concurrent: asyncio.gather starts both and waits for both. Total ≈ 2 seconds, the longest single wait. Results come back in the order you passed them." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add the demo code to `app/main.py` and make the existing routes `async def` too.
+2. Call `/demo/sequential` and `/demo/concurrent` and compare the `seconds` field (about 3 vs about 2).
+3. Replace `await asyncio.sleep(2)` with `time.sleep(2)` in `fake_llm_call`. Call `/demo/sequential` in two browser tabs at once and notice the second waits for the first. Then revert.
+4. Remove the demo routes once you've seen the difference (keep the async handlers). You'll use real async calls from Phase 2 onwards.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Calling an async function without await.", fix: "Without await you get an unused coroutine object (and a warning). Always await coroutines." },
+    { mistake: "Using time.sleep or a blocking HTTP client inside async def.", fix: "Use await asyncio.sleep and async clients (httpx.AsyncClient, AsyncAnthropic)." },
+    { mistake: "Expecting async to speed up CPU-heavy work.", fix: "Async overlaps waiting; for heavy computation use asyncio.to_thread or a process pool." },
+    { mistake: "Awaiting independent calls one after another.", fix: "Use asyncio.gather to run independent I/O concurrently." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Two independent calls take 2 s and 1 s. Roughly how long does asyncio.gather take?", options: ["3 s", "2 s", "1 s", "0.5 s"], answer: 1, explain: "They run concurrently, so total time is about the longest one: 2 seconds." },
+    { q: "What happens if you call time.sleep(5) inside an async route?", options: ["Only that request waits", "The whole event loop blocks, so other requests stall too", "Python converts it to asyncio.sleep", "Nothing, it's ignored"], answer: 1, explain: "Blocking calls freeze the single event loop thread, stalling every coroutine." },
+    { q: "Async programming helps most with which kind of work?", options: ["CPU-bound computation", "I/O-bound waiting such as network calls", "Memory allocation", "Compiling code"], answer: 1, explain: "Async lets waits overlap; it doesn't make computation faster." }
+  ]}
+/>
+
+<Integration>
+
+Your API handlers are now async-ready. When `POST /ask` calls the model in Phase 2, and when retrieval and reranking run side by side in Phase 7, it will be `await` and `asyncio.gather` doing the work. Next: configuration and secrets, because an API key is coming.
+
+</Integration>

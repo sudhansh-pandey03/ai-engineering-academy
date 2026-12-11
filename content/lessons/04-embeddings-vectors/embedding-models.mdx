@@ -1,0 +1,126 @@
+---
+title: "Embedding Models"
+description: "Choosing a model: dimensions, quality, speed and cost."
+phase: "phase-04"
+order: 6
+duration: 20
+objectives:
+  - "Compare embedding models on dimensions, quality, speed, language and cost"
+  - "Explain why changing the embedding model requires re-embedding everything"
+  - "Make the embedding model a validated setting"
+milestone: "Searchable knowledge"
+---
+
+<What>
+
+You will learn how to choose an **embedding model** and move the choice into configuration as `EMBEDDING_MODEL`, with the vector size recorded so mismatches are caught early.
+
+</What>
+
+<Why>
+
+The embedding model decides what "similar" means for your whole system. A model trained on English web text may struggle with legal jargon or other languages; a huge model may be too slow for your server. And the choice is sticky: every stored vector belongs to the model that made it.
+
+</Why>
+
+<Analogy title="Choosing a map projection">
+
+Every map projection is good at something: one preserves areas, another preserves angles. Distances measured on one map can't be compared with distances on another. Embedding models are projections of meaning: pick one that suits your territory, and never mix measurements from two of them.
+
+</Analogy>
+
+<Technical>
+
+- **Dimensions**: 384 (small, fast) to 1024–4096 (larger, often more accurate). More dimensions cost more storage and compute per comparison.
+- **Quality**: public benchmarks such as MTEB compare models on retrieval tasks, but your own documents and questions are the real test.
+- **Speed and hardware**: small models run on a CPU in milliseconds; large ones need a GPU or a hosted API.
+- **Language and domain**: use a multilingual model if your documents or users aren't all in English.
+- **Hosted vs local**: hosted embedding APIs are high quality and need no hardware, but send your text to a third party and bill per token. Local models are free to run and keep data in-house.
+- **Lock-in**: vectors from different models aren't comparable. Changing the model means **re-embedding every chunk**. Store the model name alongside your vectors.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Embedder** becomes configurable, and the vector store (next lesson) will record which model produced its vectors.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/config.py (addition to Settings)"
+  code={String.raw`    # Embedding settings
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_dimensions: int = 384
+    chunk_max_chars: int = 800
+    chunk_overlap: int = 120`}
+  steps={[
+    { lines: "2", text: "The model name, overridable with EMBEDDING_MODEL. The default is small, fast, English-focused and free to run." },
+    { lines: "3", text: "The vector size the model produces, used to catch a mismatched model before bad vectors are stored." },
+    { lines: "4-5", text: "Chunking settings live here too, since chunk size and model limits are tuned together." }
+  ]}
+/>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/embeddings.py (changes)"
+  code={String.raw`from app.config import settings
+
+
+@lru_cache
+def get_model() -> SentenceTransformer:
+    model = SentenceTransformer(settings.embedding_model)
+    actual = model.get_sentence_embedding_dimension()
+    if actual != settings.embedding_dimensions:
+        raise RuntimeError(
+            f"{settings.embedding_model} produces {actual}-dimensional vectors, "
+            f"but EMBEDDING_DIMENSIONS is {settings.embedding_dimensions}."
+        )
+    return model`}
+  steps={[
+    { lines: "6", text: "The model now comes from settings instead of a constant." },
+    { lines: "7-12", text: "Fail at load time if the configured dimensions don't match the model, instead of storing vectors the index can't accept." }
+  ]}
+/>
+
+<Callout type="note">To try a multilingual model, set `EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (also 384 dimensions). Remember: after switching, every document must be re-embedded.</Callout>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add the settings and update `get_model()`; replace the `MODEL_NAME` constant.
+2. Set a wrong `EMBEDDING_DIMENSIONS` and confirm the clear startup error.
+3. Write ADR-005 in `docs/decisions.md`: which embedding model, why, and what would trigger re-evaluation.
+4. Commit: `git commit -m "Make embedding model configurable"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Switching embedding models without re-embedding.", fix: "Old and new vectors are incompatible; rebuild the index." },
+    { mistake: "Choosing the largest model by default.", fix: "Start small, measure retrieval quality, and upgrade only if it helps." },
+    { mistake: "Ignoring language coverage.", fix: "Use a multilingual model when documents or users span languages." },
+    { mistake: "Not recording which model produced stored vectors.", fix: "Store the model name with the collection." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What must happen when you change the embedding model?", options: ["Nothing", "Re-embed every stored chunk", "Only re-embed new documents", "Change the LLM"], answer: 1, explain: "Vectors from different models live in different spaces." },
+    { q: "What's the best evidence for choosing a model?", options: ["The highest dimension count", "Retrieval results on your own documents and questions", "Popularity", "The newest release"], answer: 1, explain: "Benchmarks guide; your data decides." },
+    { q: "Why validate embedding dimensions at startup?", options: ["For speed", "To catch a mismatched model before storing incompatible vectors", "The API requires it", "To save memory"], answer: 1, explain: "Fail fast on configuration errors." }
+  ]}
+/>
+
+<Integration>
+
+The Embedder is configurable and self-checking. You can produce good vectors; now you need somewhere to keep them, with their text and metadata: a **vector database**.
+
+</Integration>

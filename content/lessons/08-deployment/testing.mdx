@@ -1,0 +1,167 @@
+---
+title: "Testing"
+description: "Unit, integration and LLM-mocked tests for AI code."
+phase: "phase-08"
+order: 4
+duration: 30
+objectives:
+  - "Structure tests for AI systems: unit, API and evaluation layers"
+  - "Test the full API offline with fakes for the model, embeddings and reranker"
+  - "Keep real-API tests separate, opt-in and few"
+milestone: "Deployed capstone"
+---
+
+<What>
+
+You will write `tests/test_api.py`: end-to-end API tests that upload a document, ask a question and check citations, guardrails and errors, all **offline**, with deterministic fakes standing in for the model, the embedding model and the reranker.
+
+</What>
+
+<Why>
+
+AI code mixes deterministic logic (parsing, chunking, citation resolution, guardrails, limits) with non-deterministic model calls. Deterministic parts deserve fast, exact tests that run on every commit, for free. Model behaviour is measured by evaluations instead. Keeping the two apart gives you a test suite that is fast, reliable and cheap, and evaluations that measure what tests can't.
+
+</Why>
+
+<Analogy title="Crash-testing with dummies">
+
+Car makers test seatbelts, airbags and crumple zones with crash-test dummies, not people: repeatable, safe and affordable, and you can run hundreds. Then a smaller number of real road trials checks how the whole car behaves. Fakes are your dummies; evaluations are your road trials.
+
+</Analogy>
+
+<Technical>
+
+- **Test pyramid for AI apps**:
+  - **Unit tests** (many): chunking, cleaning, citations, guardrails, rate limiter, cost maths, memory validation.
+  - **API tests** (some): routes end to end with fakes, covering status codes, schemas and error mapping.
+  - **Evaluations** (separate): real model calls on the golden dataset.
+  - **Integration tests** (few, opt-in): a real API call or two, marked and skipped by default.
+- **Fakes, not mocks of internals**: replace boundaries such as the LLM (`FakeLLM` via `dependency_overrides`), embeddings (a deterministic fake function) and the reranker (identity). Everything in between runs for real.
+- **Isolation**: each test gets a temporary vector store (`tmp_path`), so tests never touch real data or each other.
+- **Fast feedback**: the whole suite should run in seconds, so developers run it constantly.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Tests form the first stage of the **CI Pipeline**: nothing is built or deployed unless they pass.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/tests/test_api.py"
+  code={String.raw`import pytest
+from fastapi.testclient import TestClient
+
+import app.main as main
+from app.llm import FakeLLM, get_llm
+from app.schemas import GroundedAnswer
+from app.vector_store import VectorStore
+
+
+def fake_embed(texts: list[str]) -> list[list[float]]:
+    return [[1.0, float(t.count("leave")), float(len(t) % 7)] + [0.0] * 381 for t in texts]
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "store", VectorStore(path=str(tmp_path)))
+    monkeypatch.setattr("app.ingest.embed_texts", fake_embed)
+    monkeypatch.setattr("app.retrieval.embed_query", lambda q: fake_embed([q])[0])
+    monkeypatch.setattr("app.rag.rerank", lambda q, chunks, top_n=4: chunks[:top_n])
+    answer = GroundedAnswer(answer="New hires receive 20 days of paid leave [1].", cited_sources=[1], confidence="high")
+    main.app.dependency_overrides[get_llm] = lambda: FakeLLM(structured=answer)
+    yield TestClient(main.app)
+    main.app.dependency_overrides.clear()
+
+
+def test_health(client):
+    assert client.get("/health").json() == {"status": "ok"}
+
+
+def test_upload_then_ask_returns_citation(client):
+    files = {"file": ("handbook.txt", b"New hires receive 20 days of paid leave per year.", "text/plain")}
+    assert client.post("/documents/upload", files=files).status_code == 201
+    body = client.post("/ask", json={"question": "How much leave do new hires get?"}).json()
+    assert body["citations"][0]["filename"] == "handbook.txt"
+    assert "[1]" in body["answer"]
+
+
+def test_rejects_unsupported_file(client):
+    files = {"file": ("tool.exe", b"MZ binary", "application/octet-stream")}
+    assert client.post("/documents/upload", files=files).status_code == 400
+
+
+def test_question_too_short(client):
+    assert client.post("/ask", json={"question": "Hi"}).status_code == 422
+
+
+@pytest.mark.integration
+def test_real_model_smoke():
+    pytest.importorskip("anthropic")
+    # One real call, run only with: pytest -m integration`}
+  steps={[
+    { lines: "10-11", text: "A deterministic fake embedding: 384 numbers derived from simple text features. Similar inputs give similar vectors, enough to exercise retrieval logic." },
+    { lines: "14-16", text: "Each test gets a fresh Chroma store in a temporary folder: no shared state, no real data." },
+    { lines: "17-19", text: "Replace the slow, model-backed boundaries (embedding and reranking) with fast fakes. Retrieval, context building and citation resolution still run for real." },
+    { lines: "20-21", text: "FakeLLM returns a fixed GroundedAnswer citing source 1, so the test checks your citation code, not the model." },
+    { lines: "22-23", text: "TestClient without a with-block doesn't run lifespan, so the real models are never loaded. Overrides are cleared afterwards." },
+    { lines: "30-35", text: "The core end-to-end test: upload, ask, and check that citation [1] resolves to the uploaded file." },
+    { lines: "38-44", text: "Error paths matter as much as success: unsupported files get 400, invalid questions 422." },
+    { lines: "47-50", text: "Real-API tests are marked 'integration' and excluded from the default run." }
+  ]}
+/>
+
+<Code
+  lang="toml"
+  filename="knowledge-assistant/pyproject.toml (pytest and ruff settings)"
+  code={String.raw`[tool.pytest.ini_options]
+markers = ["integration: calls real external services (opt-in)"]
+addopts = "-m 'not integration'"
+
+[tool.ruff]
+line-length = 120`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Let `FakeLLM` accept a `structured` object that `ask_structured()` returns, then create `tests/test_api.py` and `pyproject.toml`.
+2. Run `pytest`. The whole suite should finish in a few seconds, with no network access needed.
+3. Add tests for: the prompt-leak output guardrail, the rate limiter returning 429, and `DELETE /documents/{id}/chunks`.
+4. Break something on purpose (for example, the `sources[i - 1]` index) and watch the citation test fail.
+5. Commit: `git commit -m "Offline API test suite"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Tests that call the real model on every run.", fix: "Fake the LLM in tests; measure model behaviour with evaluations." },
+    { mistake: "Mocking every internal function.", fix: "Fake only the boundaries; let your real logic run." },
+    { mistake: "Tests sharing the real data folder.", fix: "Use temporary stores per test." },
+    { mistake: "Only testing happy paths.", fix: "Test error mapping, validation and guardrails too." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What should unit and API tests replace with fakes?", options: ["All functions", "External boundaries: the LLM, embedding model and reranker", "Nothing", "The database schema"], answer: 1, explain: "Fake the slow or non-deterministic edges; run real logic in between." },
+    { q: "How are real-API tests handled here?", options: ["Run on every commit", "Marked 'integration' and excluded by default", "Deleted", "Run in production"], answer: 1, explain: "They're slow, cost money and depend on the network, so they're opt-in." },
+    { q: "Why does each test get a tmp_path vector store?", options: ["Speed only", "Isolation: tests can't affect each other or real data", "Chroma requires it", "To test disk space"], answer: 1, explain: "Isolated state makes tests reliable." }
+  ]}
+/>
+
+<Integration>
+
+A fast, offline test suite covers the API end to end. Next you'll run it automatically on every push, with linting, evaluations and image builds: **CI/CD**.
+
+</Integration>

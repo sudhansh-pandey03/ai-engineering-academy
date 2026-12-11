@@ -1,0 +1,123 @@
+---
+title: "AI Agents vs Traditional Applications"
+description: "When the model should decide the next step, and when it shouldn't."
+phase: "phase-06"
+order: 1
+duration: 20
+objectives:
+  - "Define an AI agent and contrast it with workflows and traditional code"
+  - "Apply criteria for deciding when an agent is worth its cost and risk"
+  - "Record which assistant features use agents and which use workflows"
+milestone: "Controlled agent"
+---
+
+<What>
+
+You will learn what makes software an **agent**: a model that decides its own next steps and uses tools in a loop until a goal is met. You'll compare it with **workflows**, where your code decides the steps, and write down which assistant features deserve which approach.
+
+</What>
+
+<Why>
+
+"Agent" is the most hyped word in AI. Agents are powerful for open-ended tasks, but they're slower, more expensive, harder to test and riskier than code-controlled pipelines. Most production AI features are workflows, sometimes with one agentic step. Choosing correctly is an engineering decision that saves money and incidents.
+
+</Why>
+
+<Analogy title="A recipe vs a chef">
+
+A traditional app (or workflow) is a recipe: fixed steps, the same every time, easy to check. An agent is a chef given a goal ("make a good dinner from what's in the fridge"): flexible, able to handle surprises, but you can't predict exactly what they'll do, and they need boundaries ("don't use the expensive wine").
+
+</Analogy>
+
+<Technical>
+
+- **Traditional application**: all logic is code. Deterministic and testable, but rigid.
+- **Workflow**: LLM calls inside a code-defined sequence. Your RAG pipeline is a workflow: retrieve → rerank → generate, always.
+- **Agent**: the model chooses actions (tool calls) in a loop, observes the results and decides what to do next, until it decides it's done or hits a limit.
+- **Use an agent when all of these hold**:
+  - The task is multi-step and hard to specify in advance.
+  - The value justifies the extra cost and latency.
+  - The model is capable at this task type.
+  - Errors can be caught and recovered from (tests, review, approval, rollback).
+- **Otherwise prefer a workflow**: predictable cost, simpler debugging, easier evaluation.
+- Agents need **controls**: step limits, tool allow-lists, approvals for risky actions and full traces. Phase 6 builds exactly these.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+This phase adds the **Agent Loop**, the **Tool Registry** and the **Approval Gate**. The RAG pipeline stays a workflow; the agent uses it as a tool.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  lang="markdown"
+  filename="knowledge-assistant/docs/decisions.md (addition)"
+  code={String.raw`## ADR-006: Workflows by default, an agent for open-ended research
+
+**Status:** accepted
+
+**Context:** Most questions are answered by one retrieval and one generation.
+Some requests are open-ended: "Compare our travel and expense policies and
+list contradictions", or "Find everything about onboarding and draft a
+checklist." Their steps can't be fixed in advance.
+
+**Decision:**
+- Q&A (POST /ask) stays a workflow: retrieve, rerank, generate, cite.
+- Document comparison is a workflow with fixed steps (app/workflows.py).
+- Open-ended research tasks (POST /agent/runs) use a bounded agent loop
+  with read-only tools by default.
+- Tools that change anything (for example creating a ticket) require
+  human approval before they run.
+
+**Consequences:**
+- Predictable cost and latency for the common path.
+- The agent path needs step limits, traces and evaluation of its own.`}
+  steps={[
+    { lines: "1-3", text: "A new decision record, numbered after the earlier ADRs." },
+    { lines: "5-8", text: "Context: most requests are simple; a minority are genuinely open-ended. That split drives the decision." },
+    { lines: "10-16", text: "Each feature gets the simplest approach that works. The agent is reserved for open-ended tasks, starts read-only, and needs approval for actions." },
+    { lines: "18-20", text: "Consequences: the common path stays cheap; the agent path takes on extra engineering obligations." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add ADR-006 to `docs/decisions.md`.
+2. Classify these as traditional code, workflow or agent, with one sentence each: password-strength validation; summarising one uploaded PDF; "find every policy mentioning remote work and draft a comparison"; nightly re-indexing.
+3. For the agent case, list which tools it would need and which of them could change data.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Building an agent because it sounds advanced.", fix: "Start with the simplest approach; add autonomy only when the task needs it." },
+    { mistake: "Giving an agent write access by default.", fix: "Start read-only; gate actions behind approval." },
+    { mistake: "No step or cost limits.", fix: "Every agent loop needs hard limits." },
+    { mistake: "Evaluating agents like single prompts.", fix: "Evaluate whole runs: outcome, steps, tool choices and cost." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What distinguishes an agent from a workflow?", options: ["It uses an LLM", "The model decides the next steps and tool calls in a loop", "It's faster", "It has no code"], answer: 1, explain: "In workflows, code decides the steps; in agents, the model does." },
+    { q: "Which task best fits a workflow?", options: ["Open-ended research across unknown documents", "Answering a question with retrieve → rerank → generate", "Exploring an unfamiliar codebase", "Planning a multi-day project"], answer: 1, explain: "Fixed, well-understood steps are a workflow." },
+    { q: "What should guard an agent's risky actions?", options: ["A longer system prompt", "Human approval before execution", "Higher effort", "More tools"], answer: 1, explain: "Approval gates keep humans in control of consequential actions." }
+  ]}
+/>
+
+<Integration>
+
+ADR-006 decides where autonomy belongs in your assistant. Next you'll build the core of every agent: a **bounded loop**.
+
+</Integration>

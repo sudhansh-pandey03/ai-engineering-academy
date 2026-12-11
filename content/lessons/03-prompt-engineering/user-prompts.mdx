@@ -1,0 +1,119 @@
+---
+title: "User Prompts"
+description: "Turn raw user input into a clear, well-formed request."
+phase: "phase-03"
+order: 2
+duration: 15
+objectives:
+  - "Distinguish what users type from what you send the model"
+  - "Write clear, specific prompts with context and constraints"
+  - "Normalise and wrap user input before it reaches the model"
+milestone: "Structured assistant"
+---
+
+<What>
+
+You will learn what makes a user prompt effective, and write `build_user_message()`: a function that cleans the raw text a user typed and wraps it clearly before it's sent to the model.
+
+</What>
+
+<Why>
+
+Users type messy things: extra whitespace, pasted formatting, invisible characters, half-sentences. Your application sits between the user and the model, so it can tidy input and add structure without changing meaning. And as a developer, you'll write many prompts yourself (for evals, tools and pipelines), so knowing what a clear prompt looks like pays off everywhere.
+
+</Why>
+
+<Analogy title="A receptionist forwarding requests">
+
+A good receptionist doesn't forward a scribbled note as-is. They write it up clearly: "Request from Sam in Sales: needs to know the travel reimbursement limit for international trips." Same request, but now the specialist knows exactly what's being asked and where it came from.
+
+</Analogy>
+
+<Technical>
+
+- **Clear prompts** state the task, give relevant context, specify constraints (length, format, audience) and say what to do in edge cases.
+  - Vague: "Tell me about leave."
+  - Specific: "Summarise the parental leave policy in 3 bullet points for a new employee, including how to apply."
+- **Normalisation**: Unicode normalisation (NFKC), removing control characters and collapsing whitespace make input consistent without changing meaning.
+- **Delimiting**: wrapping the question in a tag such as `question` makes it unambiguous where user text starts and ends, which matters once prompts also contain documents and examples.
+- **Validation first**: the length limits from your `Question` schema still apply before anything is sent.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Prompt Engine** gains its second job: preparing user input. Routes pass raw questions in; well-formed messages come out.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/prompts.py (addition)"
+  code={String.raw`import unicodedata
+
+
+def normalise_question(text: str) -> str:
+    """Make user text consistent without changing its meaning."""
+    text = unicodedata.normalize("NFKC", text)
+    text = "".join(ch for ch in text if ch.isprintable() or ch in "\n\t")
+    return " ".join(text.split())
+
+
+def build_user_message(question: str) -> dict:
+    clean = normalise_question(question)
+    return {"role": "user", "content": f"<question>{clean}</question>"}`}
+  steps={[
+    { lines: "4-5", text: "A pure function with one job, easy to unit test." },
+    { lines: "6", text: "NFKC normalisation folds look-alike characters (full-width letters, ligatures) into standard forms." },
+    { lines: "7", text: "Removes invisible control characters that sometimes arrive with copy-pasted text." },
+    { lines: "8", text: "Collapses runs of whitespace and newlines into single spaces." },
+    { lines: "11-13", text: "Builds the API message: a user turn whose content is the cleaned question inside question tags." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/main.py (change inside ask)"
+  code={String.raw`from app.prompts import build_user_message
+
+messages = [build_user_message(question.question)]`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add both functions and use `build_user_message()` in `/ask` and `/ask/stream`.
+2. Add tests in `tests/test_prompts.py`: multiple spaces collapse, a tab-and-newline-heavy string becomes one line, and normal text is unchanged.
+3. Rewrite three vague prompts of your own into specific ones (task, context, constraints, edge case).
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Sending raw user input straight to the model.", fix: "Validate, normalise and delimit it first." },
+    { mistake: "'Cleaning' that changes meaning (lower-casing, removing punctuation).", fix: "Only remove noise; keep the user's words intact." },
+    { mistake: "Vague prompts in your own pipelines.", fix: "State the task, context, constraints and edge-case behaviour." },
+    { mistake: "No clear boundary around user text.", fix: "Wrap it in tags so instructions and data can't blur together." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Which prompt is more effective?", options: ["Tell me about expenses.", "List the 3 steps to submit a travel expense claim, for a new employee, in under 80 words.", "Expenses?", "Explain everything about money."], answer: 1, explain: "It states task, audience and constraints." },
+    { q: "What should normalisation never do?", options: ["Collapse whitespace", "Remove control characters", "Change the meaning of the user's question", "Apply Unicode normalisation"], answer: 2, explain: "Cleaning removes noise only; meaning must be preserved." },
+    { q: "Why wrap the question in tags?", options: ["Models require XML", "To mark clearly where user text starts and ends", "To reduce tokens", "To hide it from logs"], answer: 1, explain: "Delimiters keep data and instructions separate as prompts grow." }
+  ]}
+/>
+
+<Integration>
+
+User input is now cleaned and delimited by `build_user_message()`. Next you'll combine instructions, documents and the question into one well-ordered **prompt structure**.
+
+</Integration>

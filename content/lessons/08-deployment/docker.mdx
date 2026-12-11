@@ -1,0 +1,157 @@
+---
+title: "Docker"
+description: "Package the assistant into a reproducible container."
+phase: "phase-08"
+order: 2
+duration: 30
+objectives:
+  - "Explain images, containers and why they make deployments reproducible"
+  - "Write a slim, non-root Dockerfile with models baked in"
+  - "Build and run the container locally with configuration from the environment"
+milestone: "Deployed capstone"
+---
+
+<What>
+
+You will write a `Dockerfile` that packages the assistant (Python, dependencies, code and the local embedding and reranker models) into one **image** that runs the same way on your laptop, in CI and in the cloud.
+
+</What>
+
+<Why>
+
+"It works on my machine" is not a deployment strategy. Your assistant depends on a specific Python version, dozens of pinned packages and two downloaded models. A container captures all of it, so the thing you tested is exactly the thing that runs in production, and starting it is one command.
+
+</Why>
+
+<Analogy title="A shipping container">
+
+Before shipping containers, every cargo type needed different handling at every port. A standard container fits any ship, train or truck, whatever is inside. A Docker image is a standard box for software: any platform that runs containers can run your assistant without knowing what's inside.
+
+</Analogy>
+
+<Technical>
+
+- **Image**: a read-only template built from a Dockerfile, layer by layer. **Container**: a running instance of an image.
+- **Layer caching**: copy `requirements.txt` and install dependencies *before* copying code, so code changes don't reinstall everything.
+- **Slim base** (`python:3.12-slim`): smaller and with fewer vulnerabilities than a full image.
+- **CPU-only PyTorch**: sentence-transformers depends on PyTorch. The default wheels include GPU libraries worth gigabytes; installing the CPU build first keeps the image much smaller.
+- **Bake models in** at build time, so containers start without downloading and work even if Hugging Face is unreachable.
+- **Non-root user**: if the app is compromised, the attacker doesn't get root inside the container.
+- **Configuration comes from environment variables** at run time. Never copy `.env` into the image; `.dockerignore` keeps it out.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Container** component wraps the whole API service: code, dependencies and models in one image.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  lang="dockerfile"
+  filename="knowledge-assistant/Dockerfile"
+  code={String.raw`FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    HF_HOME=/app/.cache/huggingface
+
+WORKDIR /app
+
+RUN pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+
+RUN python -c "from sentence_transformers import SentenceTransformer, CrossEncoder; \
+SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2'); \
+CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2')"
+
+COPY app ./app
+
+RUN useradd --create-home --uid 10001 appuser \
+    && mkdir -p /app/data \
+    && chown -R appuser /app
+USER appuser
+
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]`}
+  steps={[
+    { lines: "1", text: "A slim, pinned Python base matching the version you developed with." },
+    { lines: "3-6", text: "No .pyc files, unbuffered logs (so they appear immediately), no pip cache, and a fixed location for downloaded models." },
+    { lines: "10", text: "CPU-only PyTorch first, so sentence-transformers doesn't pull the much larger GPU build." },
+    { lines: "11-12", text: "Dependencies before code: this layer is cached until requirements.txt changes." },
+    { lines: "14-16", text: "Download both models at build time, so they're part of the image." },
+    { lines: "18", text: "Copy the application code last; it's the part that changes most often." },
+    { lines: "20-23", text: "Create an unprivileged user, give it the app folder (including data/ for the index) and switch to it." },
+    { lines: "25-28", text: "Document the port, add a health check against /health, and start uvicorn on all interfaces." }
+  ]}
+/>
+
+<Code
+  lang="text"
+  filename="knowledge-assistant/.dockerignore"
+  code={String.raw`.env
+.venv/
+__pycache__/
+.git/
+data/
+tests/
+evals/results.json`}
+/>
+
+Build and run it, passing configuration from your local `.env` and keeping data in a named volume:
+
+<Code
+  lang="bash"
+  code={String.raw`docker build -t knowledge-assistant .
+docker run --rm -p 8000:8000 --env-file .env -v ka-data:/app/data knowledge-assistant`}
+/>
+
+<Callout type="note">Docker Desktop (or another container runtime) must be installed on your machine to build images locally. If you'd rather not install it, the CI pipeline in lesson 5 builds the image for you on GitHub.</Callout>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create the `Dockerfile` and `.dockerignore`.
+2. Build the image and note its size with `docker images`. Then try building without the CPU-only torch line (optional) and compare.
+3. Run the container, upload a document and ask a question through `http://localhost:8000/docs`.
+4. Stop and restart the container: your documents survive thanks to the volume.
+5. Run `docker run --rm knowledge-assistant whoami` and confirm it prints `appuser`.
+6. Commit: `git commit -m "Add production Dockerfile"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Copying .env or secrets into the image.", fix: "Exclude them with .dockerignore; pass configuration at run time." },
+    { mistake: "Copying code before installing dependencies.", fix: "Install requirements first so layers cache well." },
+    { mistake: "Running as root.", fix: "Create and switch to an unprivileged user." },
+    { mistake: "Downloading models at container startup.", fix: "Bake them into the image at build time." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why copy requirements.txt before the app code?", options: ["Alphabetical order", "So the dependency layer stays cached when only code changes", "Docker requires it", "To reduce security risk"], answer: 1, explain: "Layer caching makes rebuilds fast." },
+    { q: "How should the API key reach the container?", options: ["Baked into the image", "As an environment variable at run time", "In the Dockerfile", "In the code"], answer: 1, explain: "Images are shareable; secrets must stay out of them." },
+    { q: "Why install CPU-only PyTorch?", options: ["It's faster on GPUs", "The default wheels include large GPU libraries the server doesn't need", "sentence-transformers requires it", "It's more accurate"], answer: 1, explain: "It significantly reduces image size." }
+  ]}
+/>
+
+<Integration>
+
+The **Container** exists: one reproducible image with code, dependencies and models. Next you'll make its configuration safe for different environments.
+
+</Integration>

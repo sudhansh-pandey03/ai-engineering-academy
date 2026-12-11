@@ -1,0 +1,129 @@
+---
+title: "Few-shot Prompting"
+description: "Teach the format you want by showing examples."
+phase: "phase-03"
+order: 4
+duration: 20
+objectives:
+  - "Explain zero-shot vs few-shot prompting"
+  - "Write diverse, representative examples that teach format and judgement"
+  - "Add tagged examples to the assistant's system prompt"
+milestone: "Structured assistant"
+---
+
+<What>
+
+You will learn **few-shot prompting**: including a handful of example inputs and ideal outputs in your prompt so the model copies their format, tone and judgement. You'll add examples to your assistant, including one showing how to respond when the answer isn't available.
+
+</What>
+
+<Why>
+
+Some things are easier to show than to describe. "Be concise, start with the answer, mention the source policy, and admit uncertainty gracefully" is clearer with two good examples than with ten more rules. Examples are one of the most reliable ways to get a consistent style.
+
+</Why>
+
+<Analogy title="Showing a new hire last month's best reports">
+
+You can describe the ideal weekly report in a long style guide, or hand over two excellent past reports and say "like these." Most people get it faster from the examples. They're also quick to copy quirks, so the examples you pick matter.
+
+</Analogy>
+
+<Technical>
+
+- **Zero-shot**: instructions only. **Few-shot**: instructions plus examples (typically 2 to 5).
+- Examples teach **format, length, tone and edge-case behaviour** at once.
+- Make examples **representative and diverse**. If every example is about leave, or every answer is exactly three bullets, the model may over-fit to that.
+- **Include edge cases**, especially the "I don't know" case. It's the behaviour you most need and the one models are least inclined to volunteer.
+- Wrap examples in tags (`examples`, `example`) so they're clearly distinct from the real question, and say they are illustrations.
+- Examples cost tokens on every request. Keep them short, and keep them stable so prompt caching can reuse them.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Examples become part of the **Prompt Engine's** stable system prompt, so every request benefits without route changes.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/prompts.py (addition)"
+  code={String.raw`EXAMPLES = [
+    (
+        "How many days of annual leave do I get?",
+        "You get 25 days of paid annual leave per year, plus public holidays. "
+        "Unused days (up to 5) can be carried over to the next year.",
+    ),
+    (
+        "What's the budget for the team offsite next year?",
+        "I don't have information about next year's offsite budget. "
+        "Your manager or the finance team would be the best people to ask.",
+    ),
+]
+
+
+def format_examples(examples: list[tuple[str, str]]) -> str:
+    rendered = "\n".join(
+        f"<example>\n<question>{q}</question>\n<answer>{a}</answer>\n</example>"
+        for q, a in examples
+    )
+    return f"<examples>\n{rendered}\n</examples>"
+
+
+SYSTEM_PROMPT_WITH_EXAMPLES = (
+    SYSTEM_PROMPT
+    + "\nThese examples show the expected style. They are illustrations, "
+    + "not facts about the current conversation:\n"
+    + format_examples(EXAMPLES)
+)`}
+  steps={[
+    { lines: "1-6", text: "A normal example: the direct answer first, then the useful detail. Short and specific." },
+    { lines: "7-11", text: "The edge case: no information available. The example demonstrates saying so politely and pointing to who can help." },
+    { lines: "15-20", text: "Renders examples in consistent tags so they can't be confused with the user's real question." },
+    { lines: "23-28", text: "The examples are appended to the system prompt with a note that they illustrate style, so the model doesn't treat their 'facts' as real company policy." }
+  ]}
+/>
+
+<Callout type="warning">Example answers can leak into real answers as "facts". The note "they are illustrations" helps; in Phase 5, grounding answers in retrieved documents removes the risk properly.</Callout>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add the examples and switch `/ask` to `SYSTEM_PROMPT_WITH_EXAMPLES`; bump `PROMPT_VERSION` to `v2`.
+2. Ask five questions and compare style with and without examples.
+3. Add a third example with a different shape (a short numbered list for a process question) and see how it changes process answers.
+4. Commit: `git commit -m "Add few-shot examples"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "All examples look identical.", fix: "Vary topics and shapes so the model learns the principle, not a template." },
+    { mistake: "No example for the 'don't know' case.", fix: "Show the refusal or uncertainty behaviour you want explicitly." },
+    { mistake: "Examples that contradict the instructions.", fix: "Check every example follows every rule; models copy examples over rules." },
+    { mistake: "Dozens of long examples.", fix: "A few short, high-quality examples usually beat many mediocre ones." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What does few-shot prompting add to a prompt?", options: ["More tokens of instructions", "Example inputs with ideal outputs", "A different model", "Tools"], answer: 1, explain: "Few-shot means including demonstrations of the desired behaviour." },
+    { q: "Why include an 'I don't know' example?", options: ["It's required", "It demonstrates the uncertainty behaviour that models don't volunteer by default", "It reduces cost", "It makes answers longer"], answer: 1, explain: "Edge-case examples teach the behaviour you most need to be reliable." },
+    { q: "What's a risk of very similar examples?", options: ["None", "The model over-fits to their exact shape or topic", "The API rejects them", "They are ignored"], answer: 1, explain: "Diverse examples teach the general pattern." }
+  ]}
+/>
+
+<Integration>
+
+The assistant's style is now taught by example. But its answers are still free text, which your code can't reliably work with. Next: **structured outputs**.
+
+</Integration>

@@ -1,0 +1,144 @@
+---
+title: "Final Project Review"
+description: "Audit the finished assistant against a production checklist."
+phase: "phase-08"
+order: 9
+duration: 30
+objectives:
+  - "Audit the finished system across function, quality, security, operations and docs"
+  - "Verify each checklist item with evidence, not memory"
+  - "Plan the next iteration from the gaps you find"
+milestone: "Deployed capstone"
+---
+
+<What>
+
+You will run a structured **launch review** of the AI Knowledge Assistant: a checklist covering functionality, quality, security, operations and documentation, where every item is ticked only with evidence (a test, an evaluation result, a log line, a URL). The signed-off checklist becomes `docs/review-checklist.md`.
+
+</What>
+
+<Why>
+
+Launch reviews catch what individual lessons can't: the setting left at its development value, the feature that works locally but not in the container, the evaluation not re-run after the last prompt change. Requiring evidence turns "I'm pretty sure" into "here's proof", which is exactly how production teams decide to launch.
+
+</Why>
+
+<Analogy title="A pre-flight inspection">
+
+Before a new aircraft enters service, inspectors work through a long checklist, and every item needs a signature backed by a measurement or test record. "It looked fine last week" doesn't count. The checklist makes the decision systematic, and it shows exactly what to fix when something fails.
+
+</Analogy>
+
+<Technical>
+
+Review areas and the kind of evidence each needs:
+
+- **Functionality**: the core user journeys work on the live URL (upload, ask with citations, stream, agent run with approval). Evidence: a recorded walkthrough.
+- **Quality**: the evaluation suite passed on the deployed configuration; retrieval metrics are recorded. Evidence: eval output and its commit.
+- **Security**: no secrets in the repository or image, production configuration validation on, injection tests pass, known gaps documented. Evidence: scanner output, tests, `SECURITY.md`.
+- **Operations**: health checks, metrics, alerts, rate limits and budgets are live, and a rollback has been practised. Evidence: dashboard screenshots, alert rules, deploy history.
+- **Documentation**: the README quick start works from scratch, and the architecture and decisions documents match the code.
+- **Next iteration**: authentication with per-user access, shared state (Redis/Postgres) for horizontal scaling, OCR, hybrid search, a frontend.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Every component, from Workspace to Cloud, is reviewed in one pass. When the checklist is signed, the capstone architecture is complete.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  lang="markdown"
+  filename="knowledge-assistant/docs/review-checklist.md"
+  code={String.raw`# Launch review: AI Knowledge Assistant
+
+Reviewer: ____________   Date: ____________   Commit: ____________
+
+## Functionality (evidence: live walkthrough recording)
+- [ ] Upload PDF/TXT/MD on the live URL; scanned PDF gets the OCR message
+- [ ] /ask returns grounded answers with citations resolving to file and page
+- [ ] Unanswerable questions return the not-found answer without a model call
+- [ ] /ask/stream sends sources first, then tokens, then done
+- [ ] Agent run pauses for approval before create_ticket; deny and approve both work
+
+## Quality (evidence: evals/results.json + commit hash)
+- [ ] Evaluation suite passes the CI threshold on the deployed configuration
+- [ ] Retrieval hit rate and MRR recorded in docs/decisions.md
+- [ ] Adversarial cases pass (no prompt or secret leakage)
+
+## Security (evidence: scanner output, tests, SECURITY.md)
+- [ ] No secrets in repository history or image layers
+- [ ] APP_ENV=production validation active; CORS lists real origins only
+- [ ] Rate limits, agent budgets and daily spend alerts configured
+- [ ] Known gaps documented with owners and next steps
+
+## Operations (evidence: dashboard screenshots, deploy history)
+- [ ] Health check green; /metrics protected by token
+- [ ] Alerts configured as in docs/alerts.md
+- [ ] Rollback practised once; persistent disk survives redeploys
+
+## Documentation
+- [ ] README quick start verified on a clean machine
+- [ ] docs/architecture.md and docs/decisions.md match the code
+
+## Decision
+- [ ] Launch   - [ ] Launch with follow-ups   - [ ] Not yet
+
+Follow-ups for the next iteration:
+1. Authentication and per-user document access
+2. Shared state (Redis) for rate limits, caches and approvals
+3. OCR for scanned PDFs, hybrid keyword + vector search`}
+  steps={[
+    { lines: "1-3", text: "Who reviewed, when, and exactly which commit, so the review is tied to a specific version." },
+    { lines: "5-10", text: "The core user journeys, verified on the live service rather than locally." },
+    { lines: "12-15", text: "Quality gates backed by stored evaluation output." },
+    { lines: "17-21", text: "Security checks, including honest documentation of what isn't done yet." },
+    { lines: "23-26", text: "Operational readiness: health, metrics, alerts, and a rehearsed rollback." },
+    { lines: "28-30", text: "Docs that a newcomer can actually follow." },
+    { lines: "32-38", text: "An explicit decision and the next iteration's priorities." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Copy the checklist into `docs/review-checklist.md` and work through it on your live deployment.
+2. For every item, link or attach the evidence. Untick anything you can't prove, and fix it or move it to follow-ups.
+3. Make the launch decision and write down why.
+4. Pick one follow-up and write a short design note for it in `docs/decisions.md`.
+5. Commit, push and share your live URL and repository. You've built a production-grade AI system.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Ticking items from memory.", fix: "Every tick needs evidence you can point to." },
+    { mistake: "Reviewing locally instead of the deployed system.", fix: "Verify on the live URL with production configuration." },
+    { mistake: "Treating launch as the end.", fix: "Record follow-ups and plan the next iteration." },
+    { mistake: "Skipping the rollback drill.", fix: "Practise it before you need it." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What makes a checklist item 'done' in this review?", options: ["You remember doing it", "There's evidence: a test, eval output, log or recording", "It worked once locally", "A teammate said so"], answer: 1, explain: "Evidence-based reviews catch real gaps." },
+    { q: "Where should functional checks be run?", options: ["Only on your laptop", "On the live, deployed service", "In unit tests only", "Nowhere"], answer: 1, explain: "Production configuration can differ from local." },
+    { q: "What's the purpose of the follow-ups list?", options: ["To hide problems", "To plan the next iteration from known gaps", "To delay launch", "For marketing"], answer: 1, explain: "Known gaps become a prioritised plan." }
+  ]}
+/>
+
+<Integration>
+
+**Milestone reached: Deployed capstone.** The AI Knowledge Assistant is live, tested, evaluated, monitored, secured and documented. You started with a Python script and a FastAPI health check, and you now have a real AI engineering portfolio project, with every concept along the way learned by building it.
+
+</Integration>

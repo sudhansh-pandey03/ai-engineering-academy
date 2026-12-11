@@ -1,0 +1,135 @@
+---
+title: "Functions and OOP Basics"
+description: "Package behaviour into functions and model documents as classes."
+phase: "phase-01"
+order: 3
+duration: 30
+objectives:
+  - "Write functions with parameters, defaults, type hints and return values"
+  - "Define a class with __init__, attributes and methods"
+  - "Use dataclasses to model records with less boilerplate"
+milestone: "Backend foundation"
+---
+
+<What>
+
+You will turn loose dictionaries and helper code into **functions** and **classes**: a `Document` that knows its own word count, and a `DocumentLibrary` that can add and find documents. These are the building blocks of every module in your assistant.
+
+</What>
+
+<Why>
+
+As a project grows, the same logic gets needed in many places: counting words, finding a document, validating input. Functions let you write it once and give it a name. Classes bundle data with the behaviour that belongs to it, so a `Document` carries its own methods instead of every file reinventing them. SDKs you'll use later (the Anthropic client, the vector store) are classes too; understanding OOP makes their docs readable.
+
+</Why>
+
+<Analogy title="Appliances and blueprints">
+
+A **function** is a kitchen appliance: put ingredients in (arguments), press the button, get a result out (return value). You don't need to know how it works inside to use it. A **class** is a blueprint for a type of appliance, and each **object** built from it is one physical machine with its own settings (attributes) and buttons (methods).
+
+</Analogy>
+
+<Technical>
+
+- `def name(param: type = default) -> return_type:` defines a function. `return` sends a value back; without it the function returns `None`.
+- **Keyword arguments** (`search(query="vpn", limit=3)`) make calls self-documenting.
+- A **class** defines a new type. `__init__` runs when an object is created; `self` is the object being built or used.
+- **Methods** are functions defined inside a class; `doc.word_count()` calls one with `self = doc`.
+- `@dataclass` auto-generates `__init__`, a readable `repr` and equality for classes that are mostly data, which is ideal for records.
+- **Composition**: a `DocumentLibrary` *has* a dict of `Document` objects. Prefer this to deep inheritance hierarchies.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+This lesson starts the **API Server** component's internals: the domain objects the server will expose. The FastAPI routes you write next will call these methods rather than manipulating raw dicts.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/documents.py"
+  code={String.raw`from dataclasses import dataclass, field
+
+
+@dataclass
+class Document:
+    id: str
+    title: str
+    text: str
+    tags: list[str] = field(default_factory=list)
+
+    def word_count(self) -> int:
+        return len(self.text.split())
+
+    def preview(self, max_chars: int = 80) -> str:
+        if len(self.text) <= max_chars:
+            return self.text
+        return self.text[:max_chars].rstrip() + "..."
+
+
+class DocumentLibrary:
+    def __init__(self) -> None:
+        self._docs: dict[str, Document] = {}
+
+    def add(self, doc: Document) -> None:
+        if doc.id in self._docs:
+            raise ValueError(f"Document '{doc.id}' already exists")
+        self._docs[doc.id] = doc
+
+    def get(self, doc_id: str) -> Document | None:
+        return self._docs.get(doc_id)
+
+    def all(self) -> list[Document]:
+        return list(self._docs.values())`}
+  steps={[
+    { lines: "1-9", text: "@dataclass turns the annotated fields into an __init__ automatically: Document(id=..., title=..., text=...). field(default_factory=list) gives each document its own fresh tags list." },
+    { lines: "11-12", text: "A method uses the object's own data through self. split() breaks text on whitespace; len() counts the pieces." },
+    { lines: "14-17", text: "A method with a default argument. Early return for short text, otherwise truncate and add an ellipsis. Small, single-purpose, easy to test." },
+    { lines: "20-22", text: "DocumentLibrary stores documents in a dict keyed by id. The leading underscore in _docs signals 'internal: use the methods instead'." },
+    { lines: "24-27", text: "add() enforces a rule: ids must be unique. Raising ValueError makes the problem loud instead of silently overwriting data." },
+    { lines: "29-33", text: "get() returns None when missing (callers decide what to do), and all() returns a list copy so callers can't mutate the internal dict." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Save the code as `app/documents.py`.
+2. In a Python shell: create a `DocumentLibrary`, add two `Document` objects, and print `library.get("handbook").preview(20)`.
+3. Try adding the same id twice and read the `ValueError` message.
+4. Add a method `search(self, term: str) -> list[Document]` that returns documents whose title or text contains `term` (case-insensitive, using `.lower()`).
+5. Bonus: add `def __len__(self)` so `len(library)` returns the number of documents.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Forgetting self as the first parameter of a method.", fix: "Every instance method takes self first; Python passes the object automatically." },
+    { mistake: "Using a plain list as a dataclass default (tags: list = []).", fix: "Use field(default_factory=list) so each object gets its own list." },
+    { mistake: "Functions that print results instead of returning them.", fix: "Return values; let the caller decide whether to print, store or send them." },
+    { mistake: "Building deep inheritance trees for simple data.", fix: "Prefer small dataclasses and composition; inherit only for a genuine 'is-a' relationship." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What is self inside a method?", options: ["The class itself", "The object the method was called on", "A global variable", "The return value"], answer: 1, explain: "doc.word_count() calls word_count with self bound to doc, the specific object." },
+    { q: "What does @dataclass generate for you?", options: ["A database table", "__init__, repr and equality based on the fields", "An HTTP endpoint", "Type checking at runtime"], answer: 1, explain: "Dataclasses generate boilerplate methods from the annotated fields; they don't validate types at runtime." },
+    { q: "Why does DocumentLibrary.add raise ValueError for a duplicate id?", options: ["Python requires it", "To make a data-integrity problem loud instead of silently overwriting", "To speed up the dict", "Because dicts can't hold duplicates"], answer: 1, explain: "Failing loudly protects data integrity; silently overwriting would hide bugs." }
+  ]}
+/>
+
+<Integration>
+
+`app/documents.py` gives your assistant real domain objects. In the next lesson you'll expose this library over HTTP with FastAPI, so other programs (and later, a UI) can list and fetch documents.
+
+</Integration>

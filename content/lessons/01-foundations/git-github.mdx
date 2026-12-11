@@ -1,0 +1,140 @@
+---
+title: "Git and GitHub"
+description: "Version control, commits, branches and publishing your repository."
+phase: "phase-01"
+order: 9
+duration: 25
+objectives:
+  - "Explain the working directory, staging area, commits and remotes"
+  - "Make clean commits and use branches for features"
+  - "Publish the knowledge-assistant repository to GitHub safely"
+milestone: "Backend foundation"
+---
+
+<What>
+
+You will put your assistant under **Git** version control, learn the edit → stage → commit → push workflow, use a branch for a feature, and publish the repository to **GitHub**, making sure secrets never enter history.
+
+</What>
+
+<Why>
+
+AI projects change constantly: prompts get tuned, chunk sizes adjusted, models swapped. Git gives you a time machine. When an evaluation score drops, you can see exactly what changed and roll back. GitHub adds backup, collaboration and the CI/CD automation you'll build in Phase 8. It's also your portfolio: employers read commit history.
+
+</Why>
+
+<Analogy title="Save points in a game">
+
+A **commit** is a save point with a note ("before the boss fight"). You can always reload an old save. A **branch** is a parallel save slot where you try a risky strategy without touching your main progress. **Pushing** to GitHub uploads your saves to the cloud so a dead laptop doesn't end your game.
+
+</Analogy>
+
+<Technical>
+
+- `git init` turns a folder into a repository. Git tracks changes, not just files.
+- **Working directory** → `git add` → **staging area** → `git commit` → **local history** → `git push` → **remote** (GitHub).
+- `git status` and `git diff` show what changed; `git log --oneline` shows history.
+- **.gitignore** lists paths Git must never track: `.env`, `.venv/`, caches, data files. Create it **before** the first commit.
+- **Branches**: `git switch -c feature/schemas` creates and switches; merge back via a pull request on GitHub, which is where CI checks and code review happen.
+- **Commit messages**: imperative, specific, explaining *why* ("Validate question length to protect token budget").
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Version control completes the **Workspace**. In Phase 8 the **CI Pipeline** component triggers on every push to this repository.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  lang="text"
+  filename="knowledge-assistant/.gitignore"
+  code={String.raw`# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Local data created by the assistant
+data/
+*.sqlite3
+
+# Editors and OS files
+.vscode/
+.DS_Store`}
+  steps={[
+    { lines: "1-4", text: "Ignore every .env variant, then un-ignore (!) the template. This guarantees secrets can't be committed by accident." },
+    { lines: "6-11", text: "Python artefacts: the virtual environment and caches are machine-specific and regenerated automatically." },
+    { lines: "13-15", text: "Your vector database and uploaded files will live under data/ in Phase 4. Data does not belong in Git." },
+    { lines: "17-19", text: "Editor and OS clutter. Keep the repository about the project, not your machine." }
+  ]}
+/>
+
+The everyday workflow:
+
+<Code
+  lang="bash"
+  code={String.raw`git init
+git add .gitignore .env.example requirements.txt app scripts
+git status                      # check .env is NOT listed
+git commit -m "Create FastAPI backend skeleton with typed schemas and config"
+
+git switch -c feature/http-client
+# ...edit files...
+git add app/http_client.py
+git commit -m "Add shared async HTTP client with timeouts"
+
+git remote add origin https://github.com/<you>/knowledge-assistant.git
+git push -u origin main`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `.gitignore` first, then `git init`.
+2. Run `git status` and confirm `.env` and `.venv/` do **not** appear.
+3. Make your first commit with a descriptive message.
+4. Create a repository on GitHub (it can be private), add it as `origin`, and push.
+5. Create a branch `feature/http-client` for the next lesson's work.
+
+</PracticeTask>
+
+<Callout type="security">If you ever see `.env` in `git status`, stop and fix `.gitignore` before committing. GitHub also scans pushes for known secret formats, but don't rely on that alone.</Callout>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Running git add . before creating .gitignore.", fix: "Write .gitignore first; if something slipped in, use git rm --cached <file> before committing." },
+    { mistake: "Commit messages like 'fix' or 'update'.", fix: "Describe the change and its reason so history is searchable and reviewable." },
+    { mistake: "Working directly on main for experimental changes.", fix: "Use a feature branch and merge when it works and passes checks." },
+    { mistake: "Huge commits mixing unrelated changes.", fix: "Commit small, logical units; they are easier to review and to revert." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Which command moves changes into the staging area?", options: ["git commit", "git add", "git push", "git init"], answer: 1, explain: "git add stages changes; git commit records the staged snapshot." },
+    { q: "You accidentally committed .env and pushed. What must you do first?", options: ["Delete the file and commit again", "Revoke and rotate the exposed key", "Make the repo private", "Rename the file"], answer: 1, explain: "The secret is in history and may already be copied. Revoke it at the provider immediately; cleaning history comes second." },
+    { q: "Why use a feature branch?", options: ["Branches run faster", "To develop changes in isolation and merge when ready", "GitHub requires it", "To hide code"], answer: 1, explain: "Branches isolate work-in-progress from the stable main branch." }
+  ]}
+/>
+
+<Integration>
+
+Your assistant is now a versioned repository with safe defaults. Every future lesson ends naturally with a commit, so your Git history becomes the story of how you built an AI product. Last lesson of the phase: talking to external APIs.
+
+</Integration>

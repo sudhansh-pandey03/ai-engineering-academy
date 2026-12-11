@@ -1,0 +1,174 @@
+---
+title: "Monitoring"
+description: "Health checks, dashboards and alerts for a live AI service."
+phase: "phase-08"
+order: 7
+duration: 20
+objectives:
+  - "Choose the signals that show whether a live AI service is healthy"
+  - "Expose protected metrics: traffic, errors, latency percentiles, tokens, cost and quality"
+  - "Define alerts that are actionable rather than noisy"
+milestone: "Deployed capstone"
+---
+
+<What>
+
+You will add an in-process `Metrics` collector to `app/telemetry.py` and a protected `GET /metrics` endpoint reporting request counts, error rate, latency percentiles, token usage, cost and answer-quality signals. Then you'll define a few alerts worth waking up for.
+
+</What>
+
+<Why>
+
+Logs tell you what happened to one request; monitoring tells you how the whole service is doing right now. Is the error rate climbing? Did latency double after the last deploy? Did the share of low-confidence answers jump after someone uploaded a new handbook? For AI services, quality and cost need watching alongside uptime.
+
+</Why>
+
+<Analogy title="A car's dashboard">
+
+You don't read the engine logs while driving; you glance at the dashboard: speed, fuel, temperature, warning lights. A few well-chosen gauges and lights that only come on when action is needed. Monitoring is that dashboard for your service.
+
+</Analogy>
+
+<Technical>
+
+- **The four golden signals**: traffic (requests per minute), errors (rate of 5xx), latency (p50 and p95, not just averages) and saturation (memory, CPU).
+- **AI-specific signals**: tokens and cost per hour, low-confidence answer share, not-found share, guardrail blocks and warnings, stop reasons (`max_tokens` truncations, refusals) and model API error rates.
+- **Percentiles** reveal the slow tail that averages hide: p95 = 95% of requests were faster than this.
+- **Protect metrics**: they reveal usage patterns. Require a token header in production.
+- **Alerts must be actionable**: alert on symptoms users feel (error rate, p95 latency, spend rate), with thresholds and durations that avoid noise.
+- **In-process metrics** reset on restart and are per instance. Platforms and tools (Prometheus, OpenTelemetry collectors, hosted dashboards) store history; your `/metrics` endpoint or structured logs feed them.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Monitoring completes the **Cloud** layer and closes the loop with **Observability**: logs for individual requests, metrics for the whole service.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/telemetry.py (additions)"
+  code={String.raw`from collections import Counter, deque
+from threading import Lock
+
+
+class Metrics:
+    def __init__(self, window: int = 1000) -> None:
+        self.lock = Lock()
+        self.requests = 0
+        self.statuses: Counter = Counter()
+        self.latencies: deque[float] = deque(maxlen=window)
+        self.tokens = 0
+        self.cost_usd = 0.0
+        self.confidence: Counter = Counter()
+
+    def record_request(self, status: int, duration_ms: float) -> None:
+        with self.lock:
+            self.requests += 1
+            self.statuses[status // 100 * 100] += 1
+            self.latencies.append(duration_ms)
+
+    def record_llm(self, tokens: int, cost: float) -> None:
+        with self.lock:
+            self.tokens += tokens
+            self.cost_usd += cost
+
+    def record_answer(self, confidence: str) -> None:
+        with self.lock:
+            self.confidence[confidence] += 1
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            lat = sorted(self.latencies)
+
+            def pct(q: float) -> float | None:
+                return round(lat[min(len(lat) - 1, int(q * len(lat)))], 1) if lat else None
+
+            answers = sum(self.confidence.values())
+            return {
+                "requests": self.requests,
+                "error_rate": round(self.statuses[500] / self.requests, 4) if self.requests else 0.0,
+                "latency_ms": {"p50": pct(0.5), "p95": pct(0.95)},
+                "tokens": self.tokens,
+                "cost_usd": round(self.cost_usd, 4),
+                "low_confidence_share": round(self.confidence["low"] / answers, 3) if answers else 0.0,
+            }
+
+
+metrics = Metrics()`}
+  steps={[
+    { lines: "5-13", text: "Counters for traffic, status classes (200, 400, 500), a rolling window of the last 1,000 latencies, tokens, cost and answer confidence. A lock keeps updates thread-safe." },
+    { lines: "15-19", text: "Called from the request middleware: one count, status class and latency per request." },
+    { lines: "21-24", text: "Called after each model response, with the tokens and the cost from costs.py." },
+    { lines: "26-28", text: "Called when an answer is returned, to track quality signals over time." },
+    { lines: "30-46", text: "The snapshot: error rate, p50 and p95 latency from the rolling window, tokens, cost, and the share of low-confidence answers." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/main.py (addition)"
+  code={String.raw`import secrets
+
+from fastapi import Header
+
+@app.get("/metrics")
+def get_metrics(x_metrics_token: str = Header(default="")) -> dict:
+    expected = settings.metrics_token.get_secret_value() if settings.metrics_token else ""
+    if settings.app_env == "production" and not secrets.compare_digest(x_metrics_token, expected):
+        raise HTTPException(status_code=401, detail="Missing or invalid metrics token.")
+    return metrics.snapshot()`}
+/>
+
+Add `metrics_token: SecretStr | None = None` to `Settings` (and require it in production), and call `metrics.record_request()` in the request middleware, `record_llm()` next to cost tracking and `record_answer()` in `/ask`.
+
+<Code
+  lang="markdown"
+  filename="knowledge-assistant/docs/alerts.md"
+  code={String.raw`- Error rate above 5% for 5 minutes  → check model API status and logs
+- p95 latency above 10 s for 10 minutes → check generate spans and provider status
+- Spend above 80% of the daily budget   → check traffic sources and rate limits
+- Low-confidence share above 40% for 1 hour → check recent uploads and retrieval`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add `Metrics`, wire the three record calls, and add the protected `/metrics` endpoint.
+2. Generate some traffic, then call `/metrics` with the token header and read the snapshot.
+3. Configure the platform's health check alerts and, if it supports them, alerts based on your logs or metrics. Write the rules down in `docs/alerts.md`.
+4. Deploy and check `/metrics` on the live service.
+5. Commit: `git commit -m "Metrics endpoint and alert rules"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Monitoring only uptime.", fix: "Watch errors, latency percentiles, cost and answer quality too." },
+    { mistake: "Using average latency.", fix: "Track p50 and p95; averages hide the slow tail." },
+    { mistake: "Public metrics endpoints.", fix: "Require a token in production." },
+    { mistake: "Alerts on every blip.", fix: "Alert on sustained, user-visible symptoms with a clear first action." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What does p95 latency mean?", options: ["The average", "95% of requests were faster than this value", "The fastest request", "95 milliseconds"], answer: 1, explain: "Percentiles describe the distribution, including the slow tail." },
+    { q: "Which is an AI-specific signal worth monitoring?", options: ["Disk model number", "Share of low-confidence answers", "Number of developers", "Git branch count"], answer: 1, explain: "Quality can degrade while uptime stays perfect." },
+    { q: "What makes an alert good?", options: ["It fires often", "It reflects a real user-facing problem and suggests a first action", "It's sent to everyone", "It has no threshold"], answer: 1, explain: "Actionable alerts get acted on; noisy ones get ignored." }
+  ]}
+/>
+
+<Integration>
+
+The live service reports its health, cost and quality, with alerts for what matters. One step remains before the final review: make the project understandable to others with great **documentation**.
+
+</Integration>

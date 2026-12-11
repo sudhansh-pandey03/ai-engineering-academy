@@ -1,0 +1,160 @@
+---
+title: "Tool Calling"
+description: "The full request → tool_use → tool_result round trip."
+phase: "phase-03"
+order: 8
+duration: 30
+objectives:
+  - "Implement the complete tool-use round trip with the Messages API"
+  - "Dispatch tool calls safely through an allow-listed handler table"
+  - "Return results and errors as tool_result blocks"
+milestone: "Structured assistant"
+---
+
+<What>
+
+You will implement the **tool-calling round trip**: send tools, receive a `tool_use` request, run the matching Python function, return a `tool_result`, and let the model write its final answer. You'll add a dispatcher to `app/tool_schemas.py`.
+
+</What>
+
+<Why>
+
+Function definitions alone do nothing. The value comes from the loop: the model asks, your code acts, the model uses the result. Getting the message format, error reporting and safety checks right here makes Phase 6's agent loop a small extension instead of a rewrite.
+
+</Why>
+
+<Analogy title="Ordering through a waiter">
+
+You (the model) order from the menu (tools). The waiter (your code) checks the order is on the menu, takes it to the kitchen (your function) and brings back the dish (the result). If the kitchen is out of something, the waiter tells you so, and you order something else. You never walk into the kitchen yourself.
+
+</Analogy>
+
+<Technical>
+
+1. Send the request with `tools=TOOLS`. Tool choice defaults to `auto`: the model decides whether to call a tool. On current Claude models, forcing a specific tool with `tool_choice` is rejected; steer with the prompt instead.
+2. If `stop_reason == "tool_use"`, append the assistant's **entire** `content` (text and `tool_use` blocks) to the messages.
+3. For **every** `tool_use` block, run the handler and build a `tool_result` block with the same `tool_use_id`.
+4. Send **all** results together in **one** user message, then call the API again.
+5. Report failures as a `tool_result` with `is_error: True` and a useful message, so the model can recover.
+6. Only run tools from an **allow-list**. A requested name that isn't registered is an error, never a dynamic lookup.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Structured Output** component now covers both directions: structured requests from the model, and structured results back to it.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/tool_schemas.py (addition)"
+  code={String.raw`import json
+
+from app.models import documents, find_by_id
+
+
+def list_documents(tag: str) -> list[dict]:
+    docs = [d for d in documents if not tag or tag in d["metadata"]["tags"]]
+    return [{"id": d["id"], "title": d["title"]} for d in docs]
+
+
+def get_document(document_id: str) -> dict:
+    doc = find_by_id(document_id)
+    if doc is None:
+        raise LookupError(f"No document with id {document_id!r}")
+    return doc
+
+
+HANDLERS = {"list_documents": list_documents, "get_document": get_document}
+
+
+def run_tool(block) -> dict:
+    handler = HANDLERS.get(block.name)
+    try:
+        if handler is None:
+            raise LookupError(f"Unknown tool {block.name!r}")
+        content = json.dumps(handler(**block.input))
+        return {"type": "tool_result", "tool_use_id": block.id, "content": content}
+    except Exception as exc:
+        return {"type": "tool_result", "tool_use_id": block.id, "content": str(exc), "is_error": True}`}
+  steps={[
+    { lines: "3", text: "Reuses the in-memory documents from Phase 1. Later these tools will query the vector store instead." },
+    { lines: "6-8", text: "The handler for list_documents: ordinary Python. An empty tag means 'all documents', matching the schema's description." },
+    { lines: "11-15", text: "Raises a clear error for unknown ids; the dispatcher turns it into an error result." },
+    { lines: "18", text: "The allow-list: only these names can ever run. Never look functions up dynamically from model output." },
+    { lines: "21-26", text: "Dispatch by name, call the handler with the validated input, and serialise the result as JSON text in a tool_result with the matching id." },
+    { lines: "27-28", text: "Any failure becomes is_error: True with a readable message. The model sees it and can try something else." }
+  ]}
+/>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/llm.py (addition to LLMClient)"
+  code={String.raw`    async def complete_with_tools(self, system: str, messages: list[dict]) -> str:
+        messages = list(messages)
+        for _ in range(3):
+            response = await self.client.messages.create(
+                model=settings.llm_model,
+                max_tokens=settings.llm_max_tokens,
+                system=system,
+                messages=messages,
+                tools=TOOLS,
+            )
+            if response.stop_reason == "refusal":
+                raise LLMError("The model declined to answer this request.")
+            if response.stop_reason != "tool_use":
+                return "".join(b.text for b in response.content if b.type == "text")
+            messages.append({"role": "assistant", "content": response.content})
+            results = [run_tool(b) for b in response.content if b.type == "tool_use"]
+            messages.append({"role": "user", "content": results})
+        raise LLMError("Too many tool rounds without a final answer.")`}
+  steps={[
+    { lines: "2-3", text: "Copy the messages so the caller's list isn't modified, and allow at most three rounds. Every loop involving a model needs a hard limit." },
+    { lines: "4-10", text: "A normal call, plus the tools list. Tool choice is left on auto." },
+    { lines: "11-14", text: "No tool requested: the model has its final answer, so return the text." },
+    { lines: "15", text: "Append the assistant's full content, including its tool_use blocks. The API needs them to match the results that follow." },
+    { lines: "16-17", text: "Run every requested tool, and return all results together in a single user message." },
+    { lines: "18", text: "Hitting the round limit is an explicit error, not a silent empty answer." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add the handlers, `HANDLERS` and `run_tool()` to `app/tool_schemas.py`, and `complete_with_tools()` to `LLMClient`.
+2. Temporarily call it from `/ask` and ask "Which HR documents do we have?" Log each round to watch the tool call happen.
+3. Ask for a document id that doesn't exist and watch the model react to the error result.
+4. Unit-test `run_tool()` with a fake block object for an unknown tool name: the result must have `is_error: True`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Appending only the text of the assistant turn.", fix: "Append the full content so tool_use blocks match their tool_result ids." },
+    { mistake: "Sending each tool result in its own user message.", fix: "Return all results from one turn together in one user message." },
+    { mistake: "Crashing when a tool fails.", fix: "Return is_error results so the model can recover or explain." },
+    { mistake: "Executing whatever function name the model returns.", fix: "Dispatch only through an explicit allow-list." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "How must tool results be returned?", options: ["One message per result", "All results in one user message, each with its tool_use_id", "In the system prompt", "As assistant messages"], answer: 1, explain: "One user turn carries every tool_result for the previous assistant turn." },
+    { q: "A tool raises an exception. What should you send back?", options: ["Nothing", "A tool_result with is_error true and a helpful message", "A 500 error to the user", "Retry forever"], answer: 1, explain: "Error results keep the conversation valid and let the model adapt." },
+    { q: "Why cap the number of tool rounds?", options: ["The API requires it", "To prevent endless loops and runaway costs", "To make answers shorter", "It improves accuracy"], answer: 1, explain: "Model-driven loops need hard limits." }
+  ]}
+/>
+
+<Integration>
+
+The assistant can now use tools end to end: request, execute, result, answer, inside a bounded loop with an allow-list. Tools also let outside text into the conversation, which brings a new risk: **prompt injection**.
+
+</Integration>

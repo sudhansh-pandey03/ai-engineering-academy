@@ -1,0 +1,146 @@
+---
+title: "JSON Responses"
+description: "Parse, validate and recover from malformed model output."
+phase: "phase-03"
+order: 6
+duration: 25
+objectives:
+  - "Request schema-constrained output with messages.parse()"
+  - "Handle refusals and truncated JSON explicitly"
+  - "Validate model JSON defensively when constraints aren't available"
+milestone: "Structured assistant"
+---
+
+<What>
+
+You will add `ask_structured()` to `LLMClient`, which returns a validated `AssistantAnswer`, and a defensive `parse_answer()` helper for model output that isn't schema-constrained. `/ask` will return structured answers from now on.
+
+</What>
+
+<Why>
+
+Structured outputs remove most JSON problems, but not all. A response can be cut off by `max_tokens` mid-object, the model can decline, and some models or pipelines don't support constrained decoding at all. Production code treats every model output as untrusted input until it has passed validation.
+
+</Why>
+
+<Analogy title="Customs inspection">
+
+Even packages from a trusted shipper go through customs. Most pass instantly. The few with damaged seals (truncated), missing paperwork (invalid fields) or refused shipments (refusals) are caught at the border instead of causing trouble inside the country.
+
+</Analogy>
+
+<Technical>
+
+- `client.messages.parse(..., output_format=AssistantAnswer)` sends the schema, constrains generation and returns `response.parsed_output`, a validated instance.
+- **Check `stop_reason` first**:
+  - `refusal`: no answer to parse.
+  - `max_tokens`: the JSON may be incomplete; treat it as a failure, or raise the limit.
+- **Defensive parsing** for unconstrained output: extract the JSON object, then validate with `model_validate_json()`. Pydantic's `ValidationError` tells you exactly which field failed.
+- **Recovery strategies**: retry once with the validation error included in the prompt, fall back to a plain-text answer, or return a clear error. Never pass unvalidated data along.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Structured Output** component gets its enforcement: the LLM Client returns validated objects only.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/llm.py (additions)"
+  code={String.raw`from pydantic import ValidationError
+
+from app.schemas import AssistantAnswer
+
+
+class LLMClient:
+    # ... __init__, complete() and stream() as before ...
+
+    async def ask_structured(self, system: str, messages: list[dict]) -> AssistantAnswer:
+        response = await self.client.messages.parse(
+            model=settings.llm_model,
+            max_tokens=settings.llm_max_tokens,
+            system=system,
+            messages=messages,
+            output_format=AssistantAnswer,
+        )
+        if response.stop_reason == "refusal":
+            raise LLMError("The model declined to answer this request.")
+        if response.stop_reason == "max_tokens" or response.parsed_output is None:
+            raise LLMError("The answer was cut off before it was complete.")
+        return response.parsed_output
+
+
+def parse_answer(text: str) -> AssistantAnswer:
+    """Validate JSON from a model that wasn't schema-constrained."""
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        raise LLMError("No JSON object found in model output.")
+    try:
+        return AssistantAnswer.model_validate_json(text[start : end + 1])
+    except ValidationError as exc:
+        raise LLMError(f"Model output failed validation ({exc.error_count()} errors).") from exc`}
+  steps={[
+    { lines: "9-16", text: "messages.parse() takes the Pydantic class as output_format. The SDK converts it to a JSON Schema and constrains the model to match it." },
+    { lines: "17-18", text: "Refusals first: there is nothing to parse." },
+    { lines: "19-20", text: "A max_tokens stop can leave JSON incomplete, so treat it as a failure instead of trusting a partial object." },
+    { lines: "21", text: "parsed_output is already an AssistantAnswer instance: typed fields, validated values." },
+    { lines: "24-28", text: "For unconstrained output (older pipelines, other providers): find the outermost JSON object, ignoring any text around it." },
+    { lines: "29-32", text: "Validate with Pydantic. A failure becomes your LLMError with a count of problems, keeping raw output out of user-facing errors." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/main.py (change)"
+  code={String.raw`@app.post("/ask", response_model=AssistantAnswer)
+async def ask(question: Question, llm: ChatModel = Depends(get_llm)) -> AssistantAnswer:
+    messages = [build_user_message(question.question)]
+    try:
+        return await llm.ask_structured(SYSTEM_PROMPT_WITH_EXAMPLES, messages)
+    except LLMError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    # ... RateLimitError and APIError handling as before ...`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add `ask_structured()` and `parse_answer()`; add `ask_structured` to the `ChatModel` protocol and to `FakeLLM` (returning a fixed `AssistantAnswer`).
+2. Update `/ask` and its tests to expect `answer`, `confidence` and `follow_ups`.
+3. Unit-test `parse_answer()` with valid JSON, JSON surrounded by prose, and JSON with an invalid `confidence` value.
+4. Set `LLM_MAX_TOKENS=30` and confirm you get a clean 422 rather than a crash.
+5. Commit: `git commit -m "Return structured answers"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "json.loads() on model output with no validation.", fix: "Validate against a schema; parsing alone doesn't check fields or types." },
+    { mistake: "Ignoring max_tokens stops for JSON.", fix: "Truncated JSON is invalid or partial; treat it as a failure." },
+    { mistake: "Retrying malformed output forever.", fix: "Retry at most once with the error message, then fail clearly." },
+    { mistake: "Echoing raw model output in error messages.", fix: "Log it server-side; show users a clean message." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What does messages.parse() return in parsed_output?", options: ["A raw string", "A validated instance of your Pydantic model", "A dict of tokens", "The JSON Schema"], answer: 1, explain: "The SDK validates the response into your model class." },
+    { q: "Why treat a max_tokens stop as a failure for JSON?", options: ["It's always a refusal", "The JSON may be cut off and incomplete", "It means success", "It costs more"], answer: 1, explain: "Generation stopped at the cap, possibly mid-object." },
+    { q: "What should happen to model output that fails validation?", options: ["Pass it to the frontend anyway", "Retry once or fail with a clear error; never pass it on unvalidated", "Ignore the error", "Delete the schema"], answer: 1, explain: "Validated data only; bounded recovery otherwise." }
+  ]}
+/>
+
+<Integration>
+
+`/ask` now returns a validated `AssistantAnswer` every time, or a clear error. The model can talk in structured data; next, it learns to **ask your code to do things**.
+
+</Integration>

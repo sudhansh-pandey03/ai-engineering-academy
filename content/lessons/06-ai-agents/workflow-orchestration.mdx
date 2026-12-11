@@ -1,0 +1,157 @@
+---
+title: "Workflow Orchestration"
+description: "Code-controlled pipelines for predictable multi-step jobs."
+phase: "phase-06"
+order: 7
+duration: 25
+objectives:
+  - "Build a multi-step LLM workflow where code controls the steps"
+  - "Run independent steps in parallel and pass structured data between them"
+  - "Compare workflows and agents on cost, speed and testability"
+milestone: "Controlled agent"
+---
+
+<What>
+
+You will build `app/workflows.py` with a `compare_documents` workflow: summarise two documents in parallel, then compare the summaries. Your code fixes the steps, each model call has a narrow job, and data flows between steps as validated objects.
+
+</What>
+
+<Why>
+
+"Compare document A with document B" sounds like an agent task, but its steps never change. As a workflow it's faster (parallel steps), cheaper (no planning or tool chatter), easier to test (each step separately) and gives the same shape of result every time. Recognising which tasks are secretly workflows is one of the most valuable AI-engineering instincts.
+
+</Why>
+
+<Analogy title="An assembly line">
+
+An assembly line doesn't let each worker decide what to build next. Stations have fixed jobs, parts flow in a fixed order, and independent stations work at the same time. It's less flexible than a craftsman, but faster, cheaper and far more consistent for a known product.
+
+</Analogy>
+
+<Technical>
+
+Common workflow patterns:
+
+- **Chaining**: step 1's structured output feeds step 2's prompt.
+- **Parallelisation**: independent steps run concurrently (`asyncio.gather`), and the results are combined.
+- **Routing**: a cheap classification step decides which specialised path runs.
+- **Evaluator–optimiser**: one call drafts, another checks against criteria, and the draft is revised once if needed.
+
+Engineering properties:
+
+- **Structured hand-offs**: pass Pydantic objects between steps, not loose text.
+- **Narrow prompts**: each step does one thing well, which makes it easier to evaluate.
+- **Predictable cost**: the number of calls is known in advance.
+- **Untrusted content** is still wrapped at every step that includes document text.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Workflows run alongside the **Agent Loop**, reusing the same LLM Client, Vector Store and prompts, but with code in charge of the steps.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/workflows.py"
+  code={String.raw`import asyncio
+
+from pydantic import BaseModel
+
+from app.llm import ChatModel
+from app.prompts import UNTRUSTED_RULE, wrap_untrusted
+from app.vector_store import VectorStore
+
+
+class DocumentSummary(BaseModel):
+    topic: str
+    key_points: list[str]
+
+
+class Comparison(BaseModel):
+    similarities: list[str]
+    differences: list[str]
+    contradictions: list[str]
+
+
+SUMMARY_PROMPT = "Summarise the document's main rules and facts as short, specific key points." + UNTRUSTED_RULE
+COMPARE_PROMPT = "Compare two document summaries for an employee. Be specific; list real contradictions only."
+
+
+async def summarise(llm: ChatModel, store: VectorStore, document_id: str) -> DocumentSummary:
+    texts = store.get_document_texts(document_id, limit=12)
+    if not texts:
+        raise LookupError(f"No document with id {document_id!r}")
+    content = wrap_untrusted("\n\n".join(texts), f"document {document_id}")
+    return await llm.ask_structured(SUMMARY_PROMPT, [{"role": "user", "content": content}], DocumentSummary)
+
+
+async def compare_documents(llm: ChatModel, store: VectorStore, first_id: str, second_id: str) -> Comparison:
+    first, second = await asyncio.gather(
+        summarise(llm, store, first_id),
+        summarise(llm, store, second_id),
+    )
+    content = f"<summary_a>{first.model_dump_json()}</summary_a>\n<summary_b>{second.model_dump_json()}</summary_b>"
+    return await llm.ask_structured(COMPARE_PROMPT, [{"role": "user", "content": content}], Comparison)`}
+  steps={[
+    { lines: "10-18", text: "The data contracts between steps: a summary per document, then a structured comparison." },
+    { lines: "21-22", text: "Narrow prompts: one for summarising, one for comparing. Each is easy to evaluate on its own." },
+    { lines: "25-30", text: "Step 1 for one document: fetch its text, wrap it as untrusted, and get a validated DocumentSummary." },
+    { lines: "33-37", text: "Both summaries run concurrently: total time is roughly one summary, not two." },
+    { lines: "38-39", text: "Step 2 compares the structured summaries (not raw documents), so it is fast, cheap and focused." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/main.py (addition)"
+  code={String.raw`@app.post("/workflows/compare")
+async def compare(first_id: str, second_id: str, llm: ChatModel = Depends(get_llm)) -> Comparison:
+    try:
+        return await compare_documents(llm, store, first_id, second_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/workflows.py` and the `/workflows/compare` endpoint.
+2. Upload two related policies and compare them. Time it, and count the model calls in your logs (exactly three).
+3. Run the same comparison as an agent task via `/agent/runs` and compare time, tool calls and result consistency.
+4. Test `compare_documents()` with a `FakeLLM` that returns fixed objects for each schema.
+5. Commit: `git commit -m "Add document comparison workflow"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Using an agent for tasks with fixed steps.", fix: "Encode known steps as a workflow." },
+    { mistake: "Passing free text between steps.", fix: "Use validated structured outputs as hand-offs." },
+    { mistake: "Running independent steps one after another.", fix: "Parallelise them." },
+    { mistake: "One giant prompt doing everything.", fix: "Split into narrow steps that can be tested individually." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Who decides the steps in a workflow?", options: ["The model", "Your code", "The user each time", "The vector database"], answer: 1, explain: "Workflows are code-controlled sequences." },
+    { q: "Why summarise both documents with asyncio.gather?", options: ["It's required", "They're independent, so running them concurrently halves the waiting time", "It reduces tokens", "It improves accuracy"], answer: 1, explain: "Independent steps can run in parallel." },
+    { q: "How many model calls does compare_documents make?", options: ["1", "3", "Unknown until runtime", "6"], answer: 1, explain: "Two summaries plus one comparison: a predictable cost." }
+  ]}
+/>
+
+<Integration>
+
+You now have both styles: a workflow for comparisons, and an agent for open-ended research. Next you'll make agent runs robust over many steps: budgets, progress and a clean finish.
+
+</Integration>

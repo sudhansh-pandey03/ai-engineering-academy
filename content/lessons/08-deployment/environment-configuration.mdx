@@ -1,0 +1,156 @@
+---
+title: "Environment Configuration"
+description: "One build, many environments: dev, staging, production."
+phase: "phase-08"
+order: 3
+duration: 20
+objectives:
+  - "Apply the build-once, configure-per-environment principle"
+  - "Validate production configuration at startup and fail fast"
+  - "Configure CORS and per-environment limits safely"
+milestone: "Deployed capstone"
+---
+
+<What>
+
+You will make `Settings` **environment-aware**: a validated `app_env`, production-only requirements checked at startup (an API key, no localhost origins), CORS origins, log level and budget settings, so the same image runs safely in development, staging and production.
+
+</What>
+
+<Why>
+
+The same Docker image should run everywhere; only configuration changes. That's only safe if bad configuration is caught immediately. A production container that starts without an API key, or with CORS open to every website, should refuse to start, not fail on the first user's request or quietly expose the API.
+
+</Why>
+
+<Analogy title="A pilot's pre-flight checklist">
+
+The same aircraft flies short hops and long-haul routes; what changes is the fuel, the flight plan and the weight. Before every take-off, the crew runs a checklist, and a failed check means the plane doesn't leave the gate. Startup validation is your service's pre-flight checklist.
+
+</Analogy>
+
+<Technical>
+
+- **Twelve-factor configuration**: everything that differs between environments comes from environment variables. Code and image stay identical.
+- **Validation at startup**: pydantic-settings validates types; a `model_validator` adds cross-field rules, such as "production requires an API key".
+- **Credentials in production**: on your laptop, the SDK can use your `ant auth login` profile; in a container there's no such profile, so production uses `ANTHROPIC_API_KEY` from the platform's secret store.
+- **CORS**: browsers block cross-origin calls unless the API allows the caller's origin. List exact frontend origins; never use `*` with credentials.
+- **Per-environment values**: log level, budgets, rate limits and effort can differ (cheaper effort in staging, for example).
+- **List values from the environment**: pydantic-settings parses JSON for list fields, so `ALLOWED_ORIGINS='["https://app.example.com"]'`.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Container** reads its configuration at startup and refuses to run with an unsafe setup.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/config.py (updated)"
+  code={String.raw`from functools import lru_cache
+from typing import Literal
+
+from pydantic import SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    app_name: str = "AI Knowledge Assistant"
+    app_env: Literal["development", "staging", "production"] = "development"
+    log_level: Literal["DEBUG", "INFO", "WARNING"] = "INFO"
+    anthropic_api_key: SecretStr | None = None
+    allowed_origins: list[str] = ["http://localhost:3000"]
+    daily_budget_usd: float = 20.0
+    max_question_chars: int = 2000
+
+    llm_model: str = "claude-opus-5-5"
+    llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    llm_max_tokens: int = 2048
+    # embedding, chunking and chroma_path settings as before ...
+
+    @model_validator(mode="after")
+    def check_production(self) -> "Settings":
+        if self.app_env == "production":
+            if self.anthropic_api_key is None:
+                raise ValueError("ANTHROPIC_API_KEY must be set in production.")
+            if any("localhost" in origin or origin == "*" for origin in self.allowed_origins):
+                raise ValueError("ALLOWED_ORIGINS must list real frontend origins in production.")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()`}
+  steps={[
+    { lines: "12-13", text: "Environment and log level are restricted to known values, so typos fail at startup." },
+    { lines: "14", text: "The API key stays a SecretStr: it never appears in logs or reprs by accident." },
+    { lines: "15-16", text: "CORS origins (a JSON list from the environment) and the daily spend budget from the cost lesson." },
+    { lines: "19-22", text: "Model settings unchanged; every environment can override them." },
+    { lines: "24-31", text: "Cross-field rules for production only: an API key is required, and CORS must name real origins, never localhost or *." },
+    { lines: "34-39", text: "Settings load once at import time, so a misconfigured container fails immediately, before serving any request." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/main.py (additions)"
+  code={String.raw`from fastapi.middleware.cors import CORSMiddleware
+
+logging.basicConfig(level=settings.log_level, format="%(message)s")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.allowed_origins,
+    allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["Content-Type", "X-Request-ID"],
+)`}
+/>
+
+<Callout type="security">Production secrets belong in your hosting platform's secret or environment settings, not in files in the repository. Update `.env.example` with every new variable name and a placeholder value, never a real value.</Callout>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Update `Settings`, add CORS middleware and add the new variables to `.env.example`.
+2. Run the container with `-e APP_ENV=production` and no key: it must refuse to start with a clear message.
+3. Add `-e ANTHROPIC_API_KEY=...` (your real key, typed in your terminal only) and `-e ALLOWED_ORIGINS='["https://example.com"]'`: it starts.
+4. Test `check_production()` directly with `Settings(app_env="production", ...)` in pytest for each failure case.
+5. Commit: `git commit -m "Environment-aware, validated settings"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Different images for each environment.", fix: "Build once; configure with environment variables." },
+    { mistake: "Discovering missing configuration on the first request.", fix: "Validate at startup and fail fast." },
+    { mistake: "allow_origins=['*'] in production.", fix: "List exact frontend origins." },
+    { mistake: "Real values in .env.example.", fix: "Placeholders only; real secrets live in the platform's secret store." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What changes between environments in a twelve-factor app?", options: ["The code", "The image", "The configuration from environment variables", "The Python version"], answer: 2, explain: "One build, many configurations." },
+    { q: "A production container starts without an API key. What should happen?", options: ["Start and fail later", "Refuse to start with a clear error", "Use a default key", "Disable AI features silently"], answer: 1, explain: "Fail fast on unsafe configuration." },
+    { q: "Why can't production rely on ant auth login?", options: ["It's slower", "The container has no signed-in profile; it uses a key from the secret store", "It's deprecated", "It only works on Windows"], answer: 1, explain: "Server environments receive credentials through configuration." }
+  ]}
+/>
+
+<Integration>
+
+Configuration is now validated per environment, so the image is safe to promote from development to production. Before it gets there, it needs **tests**.
+
+</Integration>

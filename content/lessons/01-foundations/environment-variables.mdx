@@ -1,0 +1,134 @@
+---
+title: "Environment Variables"
+description: "Keep secrets and settings out of your source code."
+phase: "phase-01"
+order: 7
+duration: 15
+objectives:
+  - "Explain why secrets must never be committed to source code"
+  - "Load configuration from environment variables and a local .env file"
+  - "Create a typed, validated Settings object with pydantic-settings"
+milestone: "Backend foundation"
+---
+
+<What>
+
+You will move every setting your assistant needs (API keys, model names, limits) out of the code and into **environment variables**, loaded once into a typed `Settings` object.
+
+</What>
+
+<Why>
+
+In Phase 2 you'll get an API key that can spend real money. Keys pasted into code end up in Git history, screenshots and public repositories, where automated scrapers find them within minutes. Environment-based configuration also lets the *same code* run on your laptop, in CI and in production with different settings, without any edits.
+
+</Why>
+
+<Analogy title="A hotel safe">
+
+Your code is the hotel room: many people pass through it (teammates, GitHub, CI). Secrets belong in the room's safe (the environment), not taped to the mirror. The code only knows *which* safe to open (`ANTHROPIC_API_KEY`); the contents are supplied by whoever runs the program.
+
+</Analogy>
+
+<Technical>
+
+- **Environment variables** are key-value strings that the operating system gives to a process. Python reads them with `os.environ["NAME"]` or `os.getenv("NAME", default)`.
+- A **.env file** holds local development values. It is loaded at startup and **must be in .gitignore**. Commit a `.env.example` with placeholder names instead.
+- **pydantic-settings** reads variables into a typed model: strings become ints or bools, missing required values raise an error at startup (fail fast), and defaults live in one place.
+- Use `SecretStr` for secrets so they print as `**********` in logs and tracebacks.
+- Read settings once and import the `settings` object everywhere; don't scatter `os.getenv` calls around the code.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Configuration is part of the **Workspace**. Every component reads from the same `Settings` object, which is what makes the container and cloud deployment in Phase 8 a matter of setting variables rather than changing code.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/config.py"
+  code={String.raw`from functools import lru_cache
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    app_name: str = "AI Knowledge Assistant"
+    app_env: str = "development"
+    anthropic_api_key: SecretStr | None = None
+    max_question_chars: int = 2000
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()`}
+  steps={[
+    { lines: "7-8", text: "Settings inherits from BaseSettings, which reads each field from an environment variable of the same name (case-insensitive). model_config also loads a local .env file if present." },
+    { lines: "10-11", text: "Plain settings with defaults. APP_ENV=production in the environment would override 'development' without touching code." },
+    { lines: "12", text: "The API key is optional for now (Phase 2 makes it required). SecretStr hides the value when printed; read it with .get_secret_value()." },
+    { lines: "13", text: "MAX_QUESTION_CHARS=500 in the environment arrives as the string '500'; pydantic converts and validates it as an int." },
+    { lines: "16-21", text: "lru_cache makes get_settings() build the object once; settings is the shared instance the rest of the app imports." }
+  ]}
+/>
+
+And the matching template that **is** committed:
+
+<Code
+  lang="ini"
+  filename="knowledge-assistant/.env.example"
+  code={String.raw`# Copy to .env and fill in real values. Never commit .env.
+APP_ENV=development
+ANTHROPIC_API_KEY=
+MAX_QUESTION_CHARS=2000`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. `pip install pydantic-settings`, then save `app/config.py` and `.env.example`.
+2. Copy `.env.example` to `.env` and set `APP_ENV=local-test`.
+3. In a shell: `from app.config import settings; settings.app_env` should show `local-test`.
+4. Set `MAX_QUESTION_CHARS=abc` in `.env`, restart the shell, and read the validation error: this is fail-fast in action. Then fix it.
+5. Use `settings.max_question_chars` in your `Question` schema later instead of the hard-coded 2000.
+
+</PracticeTask>
+
+<Callout type="security">If a key is ever committed, deleting the file is not enough: it remains in Git history. Revoke the key with the provider immediately and create a new one.</Callout>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Committing .env to Git.", fix: "Add .env to .gitignore before your first commit, and commit only .env.example." },
+    { mistake: "Reading os.getenv in many files with different defaults.", fix: "Centralise configuration in one Settings class and import it." },
+    { mistake: "Logging the settings object including the API key.", fix: "Use SecretStr so secrets are masked, and never log raw environment dumps." },
+    { mistake: "Discovering a missing variable only when a user triggers that code path.", fix: "Validate settings at startup so misconfiguration fails immediately." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Which file should be committed to Git?", options: [".env", ".env.example", "Both", "Neither"], answer: 1, explain: ".env.example documents required variable names with placeholder values; .env holds real secrets and stays local." },
+    { q: "What does SecretStr protect against?", options: ["Network sniffing", "Accidentally printing or logging the secret", "Typos in the key", "Expired keys"], answer: 1, explain: "SecretStr masks the value in repr and logs; it doesn't encrypt anything." },
+    { q: "Why validate configuration at startup?", options: ["It's faster", "Misconfiguration fails immediately instead of mid-request", "Python requires it", "To hide secrets"], answer: 1, explain: "Failing fast surfaces deployment mistakes before users hit them." }
+  ]}
+/>
+
+<Integration>
+
+`app/config.py` is the single source of truth for configuration. In Phase 2 it gains the model id and output settings, and in Phase 8 it becomes environment-aware for staging and production. Next: isolate and pin the packages you've been installing.
+
+</Integration>

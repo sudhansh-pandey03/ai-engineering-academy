@@ -1,0 +1,196 @@
+---
+title: "Human Approval"
+description: "Pause before risky actions until a person approves."
+phase: "phase-06"
+order: 10
+duration: 25
+objectives:
+  - "Identify which agent actions need human approval"
+  - "Pause an agent run, persist its state and resume after a decision"
+  - "Feed approvals and denials back to the model correctly"
+milestone: "Controlled agent"
+---
+
+<What>
+
+You will add an **approval gate**: when the agent requests a tool marked `requires_approval`, the run pauses and returns a pending approval. A person approves or denies it through the API, and the run resumes, executing the tool or telling the model it was declined.
+
+</What>
+
+<Why>
+
+Reading documents is low-risk. Creating tickets, sending messages or changing records has real consequences, and an agent can be wrong or manipulated by injected text. Requiring a human decision for consequential actions is the most effective safety control for agents: it turns "the AI did something" into "a person approved something the AI proposed".
+
+</Why>
+
+<Analogy title="Expense approvals">
+
+Employees can spend small amounts freely, but larger purchases need a manager's sign-off. The request is paused, not cancelled: it waits with all its details until the manager approves or declines, and then continues or stops. Nobody has to resubmit everything from scratch.
+
+</Analogy>
+
+<Technical>
+
+- **Which tools need approval**: anything that writes, sends, deletes, spends or is visible to other people. Mark them `requires_approval=True` in the registry.
+- **Pause**: when a turn requests such a tool, save the conversation (including the assistant's tool_use blocks) and return a pending approval with the exact tool name and arguments. Show those to the human; never a paraphrase.
+- **Resume**: on a decision, build the `tool_result` blocks for that turn (run the tool if approved, return an `is_error` "declined" result otherwise) and continue the loop.
+- **Defense in depth**: the executor itself refuses to run approval-required tools unless the call is explicitly approved, so a bug in the pause logic can't bypass the gate.
+- **State**: this lesson keeps pending approvals in memory (single server). Production systems store them in a database with an expiry time and a record of who decided.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Approval Gate** sits between the Agent Loop and the Tool Registry. This completes Phase 6's controlled agent.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/approval.py"
+  code={String.raw`import uuid
+from dataclasses import dataclass
+
+from app.tools import Tool
+
+
+@dataclass
+class PendingApproval:
+    id: str
+    messages: list[dict]
+    tool_calls: list[dict]
+
+
+class ApprovalStore:
+    """Pending approvals in memory. Use a database when running several servers."""
+
+    def __init__(self) -> None:
+        self._pending: dict[str, PendingApproval] = {}
+
+    def create(self, messages: list[dict], tool_calls: list[dict]) -> PendingApproval:
+        pending = PendingApproval(id=uuid.uuid4().hex, messages=messages, tool_calls=tool_calls)
+        self._pending[pending.id] = pending
+        return pending
+
+    def take(self, approval_id: str) -> PendingApproval:
+        pending = self._pending.pop(approval_id, None)
+        if pending is None:
+            raise KeyError(approval_id)
+        return pending
+
+
+def calls_needing_approval(content: list, registry: dict[str, Tool]) -> list[dict]:
+    return [
+        {"tool_use_id": b.id, "name": b.name, "input": b.input}
+        for b in content
+        if b.type == "tool_use" and b.name in registry and registry[b.name].requires_approval
+    ]`}
+  steps={[
+    { lines: "7-11", text: "A paused run: an id, the conversation so far (ending with the assistant's tool request) and the exact calls awaiting a decision." },
+    { lines: "14-18", text: "An in-memory store, documented as single-server only." },
+    { lines: "20-23", text: "Create a pending approval with an unguessable id." },
+    { lines: "25-29", text: "take() removes it, so each approval can be decided exactly once." },
+    { lines: "32-37", text: "Finds the tool calls in a turn that need approval, based on the registry flag, never on the model's say-so." }
+  ]}
+/>
+
+A risky tool, plus the executor guard:
+
+<Code
+  filename="knowledge-assistant/app/tools.py (additions)"
+  code={String.raw`def create_ticket(title: str, description: str) -> dict:
+    ticket = {"id": uuid.uuid4().hex[:8], "title": title[:120], "description": description[:2000]}
+    with open("data/tickets.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(ticket) + "\n")
+    return {"created": ticket["id"]}
+
+# in build_registry():
+Tool("create_ticket", "Create an IT or HR support ticket. Requires human approval.",
+     schema({"title": {"type": "string"}, "description": {"type": "string"}}),
+     create_ticket, requires_approval=True)
+
+# in execute_one(), before running the handler:
+if tool.requires_approval and block.id not in approved_ids:
+    return error_result(block.id, "This action was not approved by the user. Do not retry it.")`}
+/>
+
+Pause and resume in the loop and API:
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/agent.py and main.py (changes)"
+  code={String.raw`# agent.py, inside the loop after appending the assistant turn:
+risky = calls_needing_approval(response.content, registry)
+if risky:
+    pending = approvals.create(messages, risky)
+    return AgentResult("Waiting for approval.", state, "needs_approval", approval=pending)
+
+
+# main.py
+class ApprovalDecision(BaseModel):
+    approved: bool
+
+
+@app.post("/agent/approvals/{approval_id}")
+async def decide(approval_id: str, decision: ApprovalDecision) -> dict:
+    try:
+        pending = approvals.take(approval_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="No pending approval with this id.")
+    approved_ids = {c["tool_use_id"] for c in pending.tool_calls} if decision.approved else set()
+    turn = pending.messages[-1]["content"]
+    results = await execute_tool_calls(turn, registry, Counter(), approved_ids)
+    result = await run_agent(anthropic.AsyncAnthropic(), pending.messages + [{"role": "user", "content": results}], registry)
+    return {"answer": result.answer, "stopped_because": result.stopped_because}`}
+  steps={[
+    { lines: "2-5", text: "After the assistant turn is appended, check for risky calls. If there are any, save the conversation and return a pending approval instead of executing." },
+    { lines: "9-10", text: "The human's decision: approve or deny." },
+    { lines: "13-18", text: "Look up the pending approval; an unknown or already-decided id is a 404." },
+    { lines: "19", text: "If approved, mark exactly these tool_use ids as approved. If denied, approve nothing." },
+    { lines: "20-21", text: "Execute the paused turn: approved risky tools run, denied ones return a 'not approved' error, and safe tools in the same turn run normally." },
+    { lines: "22-23", text: "Resume the agent with the tool results appended. It may finish, or pause again for another approval." }
+  ]}
+/>
+
+When `/agent/runs` returns `needs_approval`, include the pending id and the exact `tool_calls` so the user sees precisely what will happen.
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/approval.py`, add `create_ticket` and the executor guard (with an `approved_ids` parameter that defaults to an empty set), and wire pause and resume.
+2. Ask the agent: "The VPN guide is out of date. Open an IT ticket about it." Confirm the run pauses with the exact ticket title and description.
+3. Deny it and read how the agent responds. Then repeat and approve it, and check `data/tickets.jsonl`.
+4. Test that calling `execute_tool_calls()` with a `create_ticket` block and no approval never writes a ticket.
+5. Commit and push. Phase 6 is complete.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Asking the model whether an action needs approval.", fix: "Decide by registry flag, in code." },
+    { mistake: "Showing users a summary instead of the exact action.", fix: "Display the real tool name and arguments." },
+    { mistake: "Only checking approval in the loop.", fix: "Also guard in the executor: defense in depth." },
+    { mistake: "Approvals that can be reused.", fix: "Remove each pending approval when it's decided." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Which tool should require approval?", options: ["search_documents", "summarize_document", "create_ticket", "None of them"], answer: 2, explain: "It changes state visible to others." },
+    { q: "What happens when a user denies an action?", options: ["The run crashes", "The tool returns an is_error 'not approved' result and the agent continues", "The tool runs anyway", "The conversation is deleted"], answer: 1, explain: "The model learns the action was declined and adapts." },
+    { q: "Why also guard approval inside the executor?", options: ["Speed", "So a bug elsewhere can't run a risky tool without approval", "The API requires it", "To log errors"], answer: 1, explain: "Independent layers of protection." }
+  ]}
+/>
+
+<Integration>
+
+**Milestone reached: Controlled agent.** Your assistant can plan, use tools in parallel inside budgets, remember sessions, recover from errors, and pause for human approval before any risky action. In Phase 7 you'll make the whole system production-ready: guardrails, evaluations, tracing and cost control.
+
+</Integration>

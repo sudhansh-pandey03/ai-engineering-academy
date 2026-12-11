@@ -1,0 +1,125 @@
+---
+title: "Python Fundamentals"
+description: "How Python runs your code, line by line, and why it is the language of AI engineering."
+phase: "phase-01"
+order: 1
+duration: 20
+objectives:
+  - "Explain what the Python interpreter does when it runs a file"
+  - "Use variables, basic types, f-strings and print()"
+  - "Run your first script inside the knowledge-assistant repository"
+milestone: "Backend foundation"
+---
+
+<What>
+
+You are going to write and run your first Python program: a tiny script that prints the name and version of your AI Knowledge Assistant. Along the way you will learn how Python executes code, what a **variable** is, and the handful of basic types (`str`, `int`, `float`, `bool`) that every later lesson builds on.
+
+</What>
+
+<Why>
+
+Almost every AI tool you will use speaks Python first: model SDKs, embedding libraries, vector databases, evaluation frameworks and web frameworks like FastAPI. Python reads almost like English, so you can focus on the AI system instead of the syntax. Nobody needs to be a Python expert to build AI products, but everybody needs to be fluent in the fundamentals, because every bug you debug later will be a fundamentals bug wearing a costume.
+
+</Why>
+
+<Analogy title="A recipe read by a very literal chef">
+
+A Python file is a recipe. The **interpreter** is a chef who reads it from the first line to the last, doing exactly what each line says, in order. A **variable** is a labelled jar on the counter: `version = 1` means "put 1 in a jar labelled version". Later lines can look inside the jar or swap its contents. The chef never guesses: if the recipe says to use a jar that doesn't exist yet, the chef stops and complains (a `NameError`).
+
+</Analogy>
+
+<Technical>
+
+When you run `python hello.py`, the interpreter reads the file, compiles it to bytecode and executes it **top to bottom**, one statement at a time.
+
+- **Variables** are names that point at values. You create one by assigning: `name = "Knowledge Assistant"`. There is no type declaration; the type belongs to the value, not the name.
+- **Core types:** `str` (text), `int` (whole numbers), `float` (decimals), `bool` (`True`/`False`) and `None` (no value).
+- **Reassignment** re-points a name at a new value: `version = version + 1` evaluates the right side first, then updates the name.
+- **f-strings** (`f"{name} v{version}"`) insert values into text, and you'll use them constantly for prompts and logs.
+- **Indentation is syntax.** Blocks under `if`, `for` and `def` are defined by four spaces, not braces.
+- `if __name__ == "__main__":` means "run this only when the file is executed directly, not when it is imported". It lets one file be both a script and a module.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+This lesson starts the **Workspace** component: the repository, interpreter and tooling every other component depends on. Right now it is one script; by the end of Phase 1 it will be a configured, version-controlled FastAPI project.
+
+</Architecture>
+
+<CodeSection>
+
+Here is the first file of your capstone. Step through the explanation to see what each part does.
+
+<CodeWalkthrough
+  filename="knowledge-assistant/scripts/hello_assistant.py"
+  code={String.raw`"""First script of the AI Knowledge Assistant."""
+
+APP_NAME = "AI Knowledge Assistant"
+VERSION = "0.1.0"
+SUPPORTED_FORMATS = 2  # PDF and plain text, for now
+
+
+def banner(name: str, version: str) -> str:
+    return f"{name} v{version}: ready to learn from {SUPPORTED_FORMATS} document formats"
+
+
+if __name__ == "__main__":
+    message = banner(APP_NAME, VERSION)
+    print(message)
+    print(f"Message length: {len(message)} characters")`}
+  steps={[
+    { lines: "1", text: "A docstring: a string at the top of a file that documents what it is for. Tools and editors show it as help text." },
+    { lines: "3-5", text: "Three variables. UPPER_CASE names are a convention for constants: values that are not meant to change. The # starts a comment that Python ignores." },
+    { lines: "8-9", text: "A function (covered properly in lesson 3). The type hints (name: str, -> str) document what goes in and out. The f-string builds the text by inserting the variables." },
+    { lines: "12", text: "This guard is True only when you run the file directly (python scripts/hello_assistant.py), so importing the file elsewhere won't print anything." },
+    { lines: "13-15", text: "Call the function, store the result in message, and print it. len() returns the number of characters in a string." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+Create the repository and run your first script.
+
+<PracticeTask title="Set up and run">
+
+1. Install Python 3.12 or newer from python.org, then check it with `python --version` (on macOS/Linux you may need `python3`).
+2. Create a folder called `knowledge-assistant` with a `scripts` folder inside it.
+3. Save the code above as `scripts/hello_assistant.py`.
+4. From inside `knowledge-assistant`, run `python scripts/hello_assistant.py`.
+5. You should see: `AI Knowledge Assistant v0.1.0: ready to learn from 2 document formats`, followed by the message length.
+6. Experiment: change `VERSION` to `"0.2.0"`, rerun, and then try printing a variable that doesn't exist to see a `NameError`.
+
+</PracticeTask>
+
+<Callout type="tip">Use a code editor such as VS Code with the Python extension. It highlights errors as you type, which saves a lot of debugging time.</Callout>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Mixing tabs and spaces, or inconsistent indentation.", fix: "Configure your editor to insert 4 spaces per indent. Python raises IndentationError when blocks don't line up." },
+    { mistake: "Running the script from the wrong folder and getting 'No such file'.", fix: "Run commands from the knowledge-assistant folder, or use the full path to the file." },
+    { mistake: "Concatenating a string and a number: \"v\" + 1.", fix: "Use an f-string (f\"v{1}\") or convert explicitly with str(1)." },
+    { mistake: "Using `python` when your system calls it `python3` (or vice versa).", fix: "Check with --version and use whichever command points to 3.12+." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "In what order does Python execute the statements in a file?", options: ["All at once, in parallel", "Top to bottom, one statement at a time", "Functions first, then everything else", "In alphabetical order of variable names"], answer: 1, explain: "The interpreter executes statements top to bottom. A def only defines a function; its body runs later, when the function is called." },
+    { q: "After running version = 1 and then version = version + 1, what is version?", options: ["1", "\"11\"", "2", "An error"], answer: 2, explain: "The right side is evaluated first (1 + 1 = 2), then the name version is re-pointed at 2." },
+    { q: "What does the if __name__ == \"__main__\": block achieve?", options: ["It makes the code run faster", "It runs the block only when the file is executed directly", "It is required in every Python file", "It defines the main function"], answer: 1, explain: "When the file is imported by another module, __name__ is the module's name, so the block is skipped. Run directly, __name__ is \"__main__\"." }
+  ]}
+/>
+
+<Integration>
+
+Your repository now exists, and `scripts/hello_assistant.py` is its first file. It isn't AI yet. It's the foundation: a working interpreter, a project folder and a script you can run. In the next lesson you'll model documents with lists and dictionaries, the same shapes you'll later send to and receive from AI APIs.
+
+</Integration>

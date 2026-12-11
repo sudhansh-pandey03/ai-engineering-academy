@@ -1,0 +1,134 @@
+---
+title: "Text Cleaning"
+description: "Remove noise that hurts retrieval: whitespace, headers, hyphenation."
+phase: "phase-05"
+order: 4
+duration: 20
+objectives:
+  - "Identify common noise in extracted document text"
+  - "Repair hyphenation and line breaks without changing meaning"
+  - "Remove headers and footers that repeat on every page"
+milestone: "Document Q&A"
+---
+
+<What>
+
+You will write `app/cleaning.py`: `clean_text()` repairs broken words and line wrapping, and `remove_repeated_lines()` strips headers and footers that appear on most pages.
+
+</What>
+
+<Why>
+
+Extracted PDF text is full of artefacts: "entitle-\nment" split across lines, every visual line ending in a newline, "Company Confidential, Page 4 of 40" on every page. These waste tokens, break sentence boundaries for chunking, and make chunks look more similar than they are, because every chunk shares the same header. Cleaning is cheap and noticeably improves retrieval.
+
+</Why>
+
+<Analogy title="Tidying a photocopied handout">
+
+Before filing a photocopied handout, you white-out the page numbers and "DRAFT" stamps, rejoin words the copier split at the margin, and unfold lines that wrapped awkwardly. The content is unchanged; it's just readable again.
+
+</Analogy>
+
+<Technical>
+
+- **Hyphenation**: a word split at a line end ("entitle-" + newline + "ment") should be rejoined. Careful: real hyphenated words exist ("full-time"), so only join when the hyphen ends a line.
+- **Line wrapping**: single newlines inside a paragraph are layout, not meaning. Replace them with spaces, but keep blank lines (paragraph breaks), which the chunker relies on.
+- **Whitespace and Unicode**: normalise (NFKC), collapse runs of spaces, and remove control characters.
+- **Repeated headers and footers**: lines appearing on most pages are boilerplate. Detect them by frequency across pages, not with document-specific rules.
+- **Don't over-clean**: lower-casing, stripping punctuation or removing numbers destroys information the model needs.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+**Ingestion** now runs parse → **clean** → chunk.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/cleaning.py"
+  code={String.raw`import re
+import unicodedata
+from collections import Counter
+
+from app.parsers import Page
+
+
+def clean_text(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text)
+    text = re.sub(r"(\w)-\n(\w)", r"\1\2", text)          # rejoin hyphenated line breaks
+    text = re.sub(r"[ \t]+", " ", text)                   # collapse spaces and tabs
+    text = re.sub(r"\n{3,}", "\n\n", text)                # at most one blank line
+    text = re.sub(r"(?<!\n)\n(?!\n)", " ", text)          # single newlines become spaces
+    return text.strip()
+
+
+def remove_repeated_lines(pages: list[Page], threshold: float = 0.6) -> list[Page]:
+    if len(pages) < 3:
+        return pages
+    counts = Counter(
+        line.strip() for page in pages for line in set(page.text.splitlines()) if line.strip()
+    )
+    repeated = {line for line, n in counts.items() if n / len(pages) >= threshold}
+    return [
+        Page(page.number, "\n".join(l for l in page.text.splitlines() if l.strip() not in repeated))
+        for page in pages
+    ]`}
+  steps={[
+    { lines: "9", text: "Unicode normalisation folds ligatures and odd characters (common in PDFs) into standard forms." },
+    { lines: "10", text: "A hyphen directly between a word character and a newline followed by another word character is a line-break split: rejoin the word. 'full-time' in mid-line is untouched." },
+    { lines: "11-12", text: "Collapse runs of spaces and tabs, and limit consecutive blank lines to one." },
+    { lines: "13", text: "A newline that isn't part of a blank line is layout wrapping, so it becomes a space. Paragraph breaks survive for the chunker." },
+    { lines: "17-19", text: "Header detection needs several pages to be meaningful." },
+    { lines: "20-22", text: "Count on how many pages each distinct line appears. set() counts a line once per page." },
+    { lines: "23-27", text: "Lines on at least 60% of pages are boilerplate; drop them from every page, keeping page numbers intact." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/ingest.py (change inside ingest_document)"
+  code={String.raw`pages = remove_repeated_lines(parse_document(filename, data))
+pages = [Page(p.number, clean_text(p.text)) for p in pages]`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/cleaning.py` and wire it into ingestion. Header removal must run **before** `clean_text()`, while lines still exist.
+2. Test `clean_text()`: hyphenated line breaks rejoin, "full-time" survives, paragraph breaks survive, wrapped lines join.
+3. Test `remove_repeated_lines()` with three pages sharing a header line.
+4. Re-upload your PDF and compare a chunk before and after cleaning.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Removing all newlines.", fix: "Keep paragraph breaks; the chunker depends on them." },
+    { mistake: "Joining every hyphen.", fix: "Only join hyphens that end a line." },
+    { mistake: "Hard-coding one document's header text.", fix: "Detect repeated lines statistically across pages." },
+    { mistake: "Aggressive normalisation such as lower-casing.", fix: "Remove noise only; keep the content's meaning and formatting cues." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why remove repeated headers before embedding?", options: ["They're copyrighted", "They add noise and make unrelated chunks look similar", "They're too short", "Chroma rejects them"], answer: 1, explain: "Shared boilerplate pulls embeddings together and wastes tokens." },
+    { q: "Which newline should be kept?", options: ["Every newline", "Blank lines separating paragraphs", "None", "Newlines after hyphens"], answer: 1, explain: "Paragraph breaks carry structure; wrap newlines don't." },
+    { q: "Why run remove_repeated_lines() before clean_text()?", options: ["It's faster", "clean_text() joins lines, so headers would no longer be separate lines", "Order doesn't matter", "clean_text() deletes pages"], answer: 1, explain: "Line-based detection needs the original line structure." }
+  ]}
+/>
+
+<Integration>
+
+Pages come out of ingestion clean. Next you'll chunk them **page by page**, so every chunk knows exactly where it came from.
+
+</Integration>

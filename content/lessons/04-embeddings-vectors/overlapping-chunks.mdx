@@ -1,0 +1,133 @@
+---
+title: "Overlapping Chunks"
+description: "Keep context that would otherwise be cut at chunk borders."
+phase: "phase-04"
+order: 5
+duration: 15
+objectives:
+  - "Explain the boundary problem in chunking"
+  - "Add configurable overlap between neighbouring chunks"
+  - "Weigh overlap against storage and duplicate retrieval"
+milestone: "Searchable knowledge"
+---
+
+<What>
+
+You will add **overlap** to `chunk_text()`: each chunk begins with the last part of the previous one, so information near a boundary appears whole in at least one chunk.
+
+</What>
+
+<Why>
+
+Policies often state a rule in one sentence and its condition in the next: "Employees may carry over 5 days. This applies only to full-time staff." If a chunk boundary falls between them, neither chunk tells the full story, and your assistant answers half-correctly. Overlap is a cheap, effective fix.
+
+</Why>
+
+<Analogy title="Overlapping photos for a panorama">
+
+To stitch a panorama, each photo overlaps the previous one a little. Without overlap, anything standing exactly at the edge between two shots gets sliced in half and is hard to recognise in either. With overlap, it appears complete in at least one photo.
+
+</Analogy>
+
+<Technical>
+
+- **Overlap** repeats the end of chunk N at the start of chunk N+1. Typical values are 10–20% of the chunk size.
+- Overlap should align with **whole words or sentences**, never mid-word.
+- **Costs**: more chunks to embed and store, and neighbouring chunks are more likely to be retrieved together, adding near-duplicate context (you'll handle that in Phase 5).
+- Overlap is a **mitigation**, not a cure. Structure-aware chunking reduces bad boundaries in the first place, and retrieving neighbouring chunks is another option.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Chunker** gains an `overlap` setting that you'll tune alongside chunk size during evaluation.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/chunking.py (changes)"
+  code={String.raw`def tail_words(text: str, max_chars: int) -> str:
+    """The end of text, at most max_chars long, starting on a word boundary."""
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text if max_chars > 0 else ""
+    tail = text[-max_chars:]
+    space = tail.find(" ")
+    return tail[space + 1:] if space != -1 else tail
+
+
+def chunk_text(text: str, max_chars: int = 800, overlap: int = 120) -> list[str]:
+    if overlap >= max_chars:
+        raise ValueError("overlap must be smaller than max_chars")
+    chunks: list[str] = []
+    current = ""
+    for unit in split_units(text, max_chars - overlap):
+        candidate = f"{current}\n\n{unit}" if current else unit
+        if len(candidate) <= max_chars:
+            current = candidate
+        else:
+            if current:
+                chunks.append(current)
+                carry = tail_words(current, overlap)
+                current = f"{carry} {unit}" if carry else unit
+            else:
+                current = unit
+            current = current[:max_chars]
+    if current:
+        chunks.append(current)
+    return chunks`}
+  steps={[
+    { lines: "1-7", text: "tail_words() takes the last max_chars characters of a chunk, then drops the partial first word so the overlap starts cleanly." },
+    { lines: "10-12", text: "A new overlap parameter, validated: overlap equal to or larger than the chunk size would make no progress." },
+    { lines: "15", text: "Units are capped at max_chars minus overlap, so a carried tail plus a unit still fits in one chunk." },
+    { lines: "20-23", text: "When a chunk closes, the next one starts with the tail of the previous one, then the new unit." },
+    { lines: "26", text: "A final safety cap keeps every chunk within max_chars." }
+  ]}
+/>
+
+<Code
+  filename="Try it"
+  code={String.raw`text = "Employees may carry over 5 days. This applies only to full-time staff. " * 3
+for chunk in chunk_text(text, max_chars=120, overlap=40):
+    print(repr(chunk), "\n")`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Update `chunk_text()` and run the example. Find the repeated words at the start of each chunk.
+2. Extend your tests: with overlap, each chunk after the first starts with words from the end of the previous one; `overlap >= max_chars` raises.
+3. Compare chunk counts for the same document with overlap 0, 80 and 200.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Overlap that starts mid-word.", fix: "Align overlap to word or sentence boundaries." },
+    { mistake: "Huge overlap (50% or more).", fix: "That nearly doubles storage and duplicates retrieval results; 10–20% is typical." },
+    { mistake: "Relying on overlap to fix bad chunking.", fix: "Split on structure first; overlap only handles the remaining boundaries." },
+    { mistake: "Forgetting overlap when counting tokens.", fix: "Repeated text is embedded and possibly sent to the model again." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What problem does overlap address?", options: ["Slow embeddings", "Information split across a chunk boundary", "Large files", "Duplicate documents"], answer: 1, explain: "Overlap keeps boundary content complete in at least one chunk." },
+    { q: "What's a typical overlap size?", options: ["0%", "10–20% of the chunk size", "50–90%", "Exactly one character"], answer: 1, explain: "Enough to preserve boundary context without excessive duplication." },
+    { q: "What's a cost of overlap?", options: ["Lost information", "More chunks to store and near-duplicate retrieval results", "Slower LLM", "No cost"], answer: 1, explain: "Repeated text increases storage and can produce redundant context." }
+  ]}
+/>
+
+<Integration>
+
+Chunks now share a little context across borders. Next you'll decide *which* embedding model turns them into vectors, and make that a setting.
+
+</Integration>

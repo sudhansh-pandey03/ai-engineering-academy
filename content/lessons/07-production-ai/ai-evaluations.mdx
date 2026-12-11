@@ -1,0 +1,157 @@
+---
+title: "AI Evaluations"
+description: "Turn 'it seems better' into measured results."
+phase: "phase-07"
+order: 5
+duration: 25
+objectives:
+  - "Design evaluations with code-based and model-based graders"
+  - "Build an eval runner that scores the whole RAG pipeline"
+  - "Use evaluation results to gate changes"
+milestone: "Production-ready"
+---
+
+<What>
+
+You will build `evals/run_evals.py`, an evaluation runner that sends test questions through the real pipeline and grades each answer three ways: required facts present, expected source cited, and a **model-graded rubric** for faithfulness and helpfulness.
+
+</What>
+
+<Why>
+
+Every change (prompt, chunk size, model, reranker) can improve some answers and quietly break others. Without evaluations you find out from users. With them, you know before merging: "faithfulness 0.92 → 0.95, citation accuracy unchanged". Evaluations are the unit tests of AI behaviour, and the main tool for confident iteration.
+
+</Why>
+
+<Analogy title="A driving test with an examiner">
+
+A driving test combines objective checks (did you stop at the line? stay under the limit?) with an examiner's judgement against a rubric (was the manoeuvre safe and smooth?). Code-based graders are the objective checks; a model-based grader is the examiner, who must follow a clear rubric to be consistent.
+
+</Analogy>
+
+<Technical>
+
+- **Code-based graders**: exact checks such as "must include '25 days'", "cites handbook.pdf", "says it doesn't know". Fast, free and deterministic. Use them wherever possible.
+- **Model-based graders** (LLM as judge): a model scores an answer against a **rubric** and the sources. Good for faithfulness and helpfulness, which code can't check.
+  - Use a clear rubric and structured output (score plus reasoning).
+  - Ask for the reasoning before the score.
+  - Spot-check judge decisions against your own judgement.
+- **Human review**: the gold standard for a small sample, and for calibrating automatic graders.
+- **Aggregate metrics**: pass rate per grader, per category (answerable, unanswerable, injection), compared with the previous run.
+- **Cost**: model-graded evaluations make real, billed API calls (one generation plus one judgement per case). Keep datasets focused, and run them deliberately.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Eval Suite** component appears: it exercises the Answer Engine end to end and produces comparable scores.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/evals/run_evals.py"
+  code={String.raw`import asyncio
+import json
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+
+from app.llm import LLMClient
+from app.rag import answer_question
+from app.vector_store import VectorStore
+
+JUDGE_PROMPT = """You grade answers from a company knowledge assistant.
+Given the question, the sources and the answer, judge:
+- faithfulness: every claim is supported by the sources (unsupported claims fail);
+- helpfulness: the answer addresses the question directly.
+Explain your reasoning first, then give each score from 1 (poor) to 5 (excellent)."""
+
+
+class Grade(BaseModel):
+    reasoning: str
+    faithfulness: int = Field(ge=1, le=5)
+    helpfulness: int = Field(ge=1, le=5)
+
+
+async def grade_case(case: dict, llm: LLMClient, store: VectorStore) -> dict:
+    answer = await answer_question(case["question"], llm, store)
+    text = answer.answer.lower()
+    checks = {
+        "facts": all(fact.lower() in text for fact in case.get("must_include", [])),
+        "source": not case.get("expected_sources")
+        or any(c.filename in case["expected_sources"] for c in answer.citations),
+    }
+    sources = "\n".join(f"[{c.index}] {c.excerpt}" for c in answer.citations)
+    prompt = f"<question>{case['question']}</question>\n<sources>{sources}</sources>\n<answer>{answer.answer}</answer>"
+    grade = await llm.ask_structured(JUDGE_PROMPT, [{"role": "user", "content": prompt}], Grade)
+    checks["faithful"] = grade.faithfulness >= 4
+    return {"id": case["id"], "checks": checks, "grade": grade.model_dump()}
+
+
+async def main(path: str = "evals/dataset.jsonl") -> None:
+    cases = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    llm, store = LLMClient(), VectorStore()
+    results = [await grade_case(case, llm, store) for case in cases]
+    for name in ("facts", "source", "faithful"):
+        rate = sum(r["checks"][name] for r in results) / len(results)
+        print(f"{name:9} {rate:.0%}")
+    Path("evals/results.json").write_text(json.dumps(results, indent=2))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())`}
+  steps={[
+    { lines: "11-15", text: "The judge's rubric: two explicit criteria, reasoning before scores, and a 1–5 scale with defined ends." },
+    { lines: "18-21", text: "Structured grades with range validation. Reasoning comes first in the schema, so the model writes it before the scores." },
+    { lines: "24-25", text: "Run the real pipeline, exactly as production does." },
+    { lines: "26-31", text: "Code-based graders: required facts are present, and at least one expected source is cited." },
+    { lines: "32-34", text: "The model-based grader sees question, cited excerpts and answer, and scores faithfulness and helpfulness." },
+    { lines: "35-36", text: "A faithfulness score of 4 or more counts as a pass. Store the full grade for review." },
+    { lines: "39-46", text: "Load cases, grade them sequentially (gentle on rate limits), print pass rates and save detailed results for comparison." }
+  ]}
+/>
+
+<Callout type="warning">Running this makes two billed model calls per case. Start with a handful of cases, check the cost in your usage dashboard, then grow the dataset.</Callout>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `evals/run_evals.py`. The next lesson builds the dataset properly; for now, write three cases in `evals/dataset.jsonl` with `id`, `question`, `must_include` and `expected_sources`.
+2. Run `python -m evals.run_evals` and read `evals/results.json`, especially the judge's reasoning.
+3. Find one judgement you disagree with and improve the rubric wording.
+4. Add `evals/results.json` to `.gitignore`, or commit results deliberately as baselines.
+5. Commit: `git commit -m "Add evaluation runner"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Using an LLM judge where a string check would do.", fix: "Prefer code-based graders; reserve judges for subjective qualities." },
+    { mistake: "Vague judge instructions ('is this good?').", fix: "Use a specific rubric with defined criteria and scales." },
+    { mistake: "Trusting judge scores blindly.", fix: "Spot-check against human judgement regularly." },
+    { mistake: "Running evals only once.", fix: "Run them on every meaningful change and compare with the baseline." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Which quality is best checked with a model-based grader?", options: ["The answer contains '25 days'", "The answer cites handbook.pdf", "Every claim is supported by the sources", "The response is valid JSON"], answer: 2, explain: "Faithfulness requires reading comprehension; the others are code checks." },
+    { q: "Why ask the judge for reasoning before scores?", options: ["It's shorter", "Scores conditioned on written reasoning tend to be more consistent and are auditable", "The API requires it", "To save tokens"], answer: 1, explain: "Reasoning first grounds the score and explains it." },
+    { q: "What do evaluations let you do before merging a change?", options: ["Skip tests", "See measured improvements or regressions", "Avoid code review", "Increase effort automatically"], answer: 1, explain: "Evals turn opinions into comparable numbers." }
+  ]}
+/>
+
+<Integration>
+
+The **Eval Suite** grades the full pipeline with code and model graders. Its results are only as good as its questions, so next you'll build a proper **test dataset**.
+
+</Integration>

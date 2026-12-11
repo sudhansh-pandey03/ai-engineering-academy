@@ -1,0 +1,131 @@
+---
+title: "Text Representation"
+description: "From keyword counts to dense semantic vectors."
+phase: "phase-04"
+order: 2
+duration: 20
+objectives:
+  - "Compare bag-of-words (sparse) and embedding (dense) representations"
+  - "Know when keyword matching still wins"
+  - "Normalise embeddings so they're ready for cosine similarity"
+milestone: "Searchable knowledge"
+---
+
+<What>
+
+You will compare two ways of turning text into numbers: **sparse** keyword counts and **dense** embeddings. Then you'll update `embed_texts()` to return **normalised** vectors, the form your similarity search and vector database will expect.
+
+</What>
+
+<Why>
+
+Knowing why dense vectors beat keyword counts for paraphrases, and where they *don't* (exact product codes, names, error numbers), helps you debug retrieval and decide when to combine both. Normalising now prevents a subtle class of scoring bugs later.
+
+</Why>
+
+<Analogy title="Describing a song">
+
+A bag-of-words representation describes a song by counting the words in its lyrics: two songs only match if they share words. An embedding describes it by mood, genre and tempo, so two songs can match without sharing a single word. But if you search for the exact title "Track 7B", the word count is the better tool.
+
+</Analogy>
+
+<Technical>
+
+- **Bag-of-words / TF-IDF**: one dimension per vocabulary word, counting (and weighting) occurrences. Vectors are huge and **sparse** (mostly zeros), and there's no notion of synonyms.
+- **Dense embeddings**: a few hundred dimensions, all non-zero, learned to capture meaning. Synonyms and paraphrases land close together.
+- **Keyword search still wins** for exact identifiers: policy numbers, error codes, names and rare jargon. Production systems often combine both (**hybrid search**).
+- **Normalisation** scales each vector to length 1. Then cosine similarity is just a dot product, scores are comparable across texts, and long and short texts aren't treated differently.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Embedder** standardises its output: every vector leaving it has length 1.
+
+</Architecture>
+
+<CodeSection>
+
+A bag-of-words baseline shows the problem with keywords:
+
+<CodeWalkthrough
+  filename="scripts/bag_of_words.py"
+  code={String.raw`from collections import Counter
+
+
+def bag_of_words(text: str) -> Counter:
+    return Counter(text.lower().replace("?", "").split())
+
+
+def overlap(a: str, b: str) -> int:
+    return sum((bag_of_words(a) & bag_of_words(b)).values())
+
+
+print(overlap("How much holiday do I get?", "Annual leave entitlement"))   # 0
+print(overlap("How much holiday do I get?", "How much do I owe?"))         # 4`}
+  steps={[
+    { lines: "4-5", text: "The simplest sparse representation: count each lower-cased word." },
+    { lines: "8-9", text: "Similarity as the number of shared words." },
+    { lines: "12-13", text: "The paraphrase scores 0; an unrelated question that shares filler words scores 4. That's the failure dense embeddings fix." }
+  ]}
+/>
+
+Now make the embedder return unit-length vectors:
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/embeddings.py (change)"
+  code={String.raw`def embed_texts(texts: list[str]) -> list[list[float]]:
+    """Return one unit-length embedding vector per input text."""
+    if not texts:
+        return []
+    vectors = get_model().encode(texts, normalize_embeddings=True, batch_size=32)
+    return vectors.tolist()
+
+
+def embed_query(question: str) -> list[float]:
+    return embed_texts([question])[0]`}
+  steps={[
+    { lines: "5", text: "normalize_embeddings=True scales every vector to length 1. batch_size controls how many texts are encoded together." },
+    { lines: "9-10", text: "A small convenience for the common single-question case at query time." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Run `bag_of_words.py` and confirm the surprising scores.
+2. Update `embed_texts()` and add `embed_query()`.
+3. Verify normalisation: `sum(x * x for x in embed_query("test")) ** 0.5` should print a number very close to 1.0.
+4. Write down three queries from your own work where exact keyword matching would beat embeddings.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Assuming embeddings handle exact codes and names well.", fix: "Use keyword or hybrid search for identifiers and rare terms." },
+    { mistake: "Mixing normalised and unnormalised vectors.", fix: "Normalise everything the same way, at one place: the Embedder." },
+    { mistake: "Lower-casing and stripping text before embedding.", fix: "Embedding models handle natural text; heavy preprocessing can remove meaning." },
+    { mistake: "Judging retrieval from one example.", fix: "Measure on a set of real questions (Phase 5 evaluation)." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What's a key weakness of bag-of-words?", options: ["It's too slow", "It can't match synonyms or paraphrases", "It needs GPUs", "Vectors are too small"], answer: 1, explain: "Word counts only match identical words." },
+    { q: "When might keyword search beat embeddings?", options: ["Paraphrased questions", "Exact identifiers like error code E-4012", "Synonyms", "Questions in casual language"], answer: 1, explain: "Exact strings are keyword search's strength." },
+    { q: "What does normalising a vector do?", options: ["Removes negative numbers", "Scales it to length 1", "Sorts its values", "Halves its dimensions"], answer: 1, explain: "Unit-length vectors make cosine similarity a simple dot product." }
+  ]}
+/>
+
+<Integration>
+
+The Embedder now returns unit-length vectors and has a query helper. Next you'll measure how close two of them are: **semantic similarity**.
+
+</Integration>

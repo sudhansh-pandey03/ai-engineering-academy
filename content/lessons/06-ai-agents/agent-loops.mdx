@@ -1,0 +1,164 @@
+---
+title: "Agent Loops"
+description: "The think → act → observe cycle, with hard limits."
+phase: "phase-06"
+order: 2
+duration: 25
+objectives:
+  - "Implement an agent loop on the Messages API"
+  - "Stop runs on completion, refusal or a step limit"
+  - "Return a structured run result for logging and the API"
+milestone: "Controlled agent"
+---
+
+<What>
+
+You will create `app/agent.py` with `run_agent()`: a loop in which the model reasons, calls tools, observes results and repeats, until it produces a final answer or reaches a hard **step limit**. Every run returns an `AgentResult` describing what happened.
+
+</What>
+
+<Why>
+
+The loop is the engine of every agent, and the place where most agent failures begin: infinite loops, runaway costs, unhandled refusals, lost tool results. Writing it yourself, with explicit exits, means you understand exactly what any agent framework does, and you control the points where approvals, budgets and tracing plug in.
+
+</Why>
+
+<Analogy title="A detective's routine">
+
+A detective thinks about the case, takes an action (interview a witness, check a record), observes what they learn, and thinks again. They stop when the case is solved, or when the chief says the budget for this case has run out, and then they report what they have.
+
+</Analogy>
+
+<Technical>
+
+- **The cycle**: call the model with tools → if `stop_reason` is `tool_use`, run the tools and append the results → call again. Any other stop reason ends the run.
+- **Exits** (always more than one):
+  - Done: the model answered without requesting tools.
+  - Refusal: the model declined.
+  - Step limit: a hard maximum number of model calls.
+- **History**: append the assistant's full `content` each turn, including any thinking blocks, unchanged, and return all tool results in one user message.
+- **Agent system prompt**: describe the goal, the tools, when to stop, and how to report.
+- **Result object**: answer, steps used, why it stopped and which tools were called. It's the basis of tracing and evaluation.
+- Frameworks and hosted services (the SDK's tool runner, Anthropic's Managed Agents) can run this loop for you. Writing it by hand here teaches the mechanics and gives you full control over approvals.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Agent Loop** component appears. It reuses the LLM settings and, for now, the tools from Phase 3.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/agent.py"
+  code={String.raw`from dataclasses import dataclass, field
+
+import anthropic
+
+from app.config import settings
+from app.prompts import AGENT_SYSTEM_PROMPT
+from app.tool_schemas import TOOLS, run_tool
+
+MAX_STEPS = 6
+
+
+@dataclass
+class AgentResult:
+    answer: str
+    steps: int
+    stopped_because: str
+    tool_calls: list[str] = field(default_factory=list)
+
+
+async def run_agent(client: anthropic.AsyncAnthropic, task: str, max_steps: int = MAX_STEPS) -> AgentResult:
+    messages: list[dict] = [{"role": "user", "content": task}]
+    tool_calls: list[str] = []
+    for step in range(1, max_steps + 1):
+        response = await client.messages.create(
+            model=settings.llm_model,
+            max_tokens=settings.llm_max_tokens,
+            system=AGENT_SYSTEM_PROMPT,
+            messages=messages,
+            tools=TOOLS,
+            output_config={"effort": settings.llm_effort},
+        )
+        if response.stop_reason == "refusal":
+            return AgentResult("The request was declined.", step, "refusal", tool_calls)
+        if response.stop_reason != "tool_use":
+            text = "".join(b.text for b in response.content if b.type == "text")
+            return AgentResult(text, step, "done", tool_calls)
+        messages.append({"role": "assistant", "content": response.content})
+        results = []
+        for block in response.content:
+            if block.type == "tool_use":
+                tool_calls.append(block.name)
+                results.append(run_tool(block))
+        messages.append({"role": "user", "content": results})
+    return AgentResult("I couldn't finish this task within the step limit.", max_steps, "max_steps", tool_calls)`}
+  steps={[
+    { lines: "9", text: "The hard limit. Six model calls is plenty for research over a small knowledge base." },
+    { lines: "12-17", text: "Every run ends with an AgentResult: the answer, how many steps it took, why it stopped, and the tools used." },
+    { lines: "20-22", text: "The task becomes the first user message. tool_calls records the run's actions." },
+    { lines: "23-31", text: "One model call per step, with tools attached and the same model settings as the rest of the app." },
+    { lines: "32-36", text: "Two exits: a refusal, or a final answer (any stop reason other than tool_use)." },
+    { lines: "37", text: "Append the assistant's full content unchanged, including tool_use and any thinking blocks." },
+    { lines: "38-43", text: "Run every requested tool and return all results in one user message: the observe step." },
+    { lines: "44", text: "The third exit: the step budget ran out. Report it honestly instead of looping forever." }
+  ]}
+/>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/prompts.py (addition)"
+  code={String.raw`AGENT_SYSTEM_PROMPT = SYSTEM_PROMPT + UNTRUSTED_RULE + """
+You can use tools to research the company's documents before answering.
+Work step by step: decide what information you need, use a tool to get it,
+and check what you learned. Stop as soon as you can answer well; don't use
+tools you don't need. In your final answer, mention which documents you used.
+"""`}
+  steps={[
+    { lines: "1", text: "Builds on the assistant's role and the untrusted-content rule, since tool results are untrusted too." },
+    { lines: "2-5", text: "The loop, explained to the model: gather, check, stop as soon as possible, report sources." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/agent.py` and add `AGENT_SYSTEM_PROMPT`.
+2. Run it from a script with `anthropic.AsyncAnthropic()` and the task "Which documents do we have about HR, and what does the handbook say about leave?" Print the `AgentResult`.
+3. Run it with `max_steps=1` and observe the `max_steps` exit.
+4. Commit: `git commit -m "Add bounded agent loop"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "while True loops with no limit.", fix: "Always cap steps (and later, tokens and time)." },
+    { mistake: "Dropping the assistant's tool_use or thinking blocks from history.", fix: "Append the full response content unchanged." },
+    { mistake: "Returning only a string.", fix: "Return a structured result: answer, steps, stop reason, tools used." },
+    { mistake: "Silently returning partial work when the limit hits.", fix: "Mark the run as stopped by the limit." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "When does the loop call tools and continue?", options: ["When stop_reason is end_turn", "When stop_reason is tool_use", "Always", "Never"], answer: 1, explain: "tool_use means the model is waiting for tool results." },
+    { q: "Why have a step limit even if the model usually finishes in two steps?", options: ["It's required by the API", "To bound cost and prevent runaway loops in unusual cases", "To make answers shorter", "It improves accuracy"], answer: 1, explain: "Limits protect you from the rare bad run." },
+    { q: "What should the result record when the limit is reached?", options: ["Nothing", "That it stopped because of max_steps", "A fake final answer", "An HTTP 500"], answer: 1, explain: "Honest stop reasons make runs debuggable." }
+  ]}
+/>
+
+<Integration>
+
+The **Agent Loop** runs with three explicit exits. It still uses Phase 3's two simple tools; next you'll give it a proper **tool registry** with tools built on your RAG pipeline.
+
+</Integration>

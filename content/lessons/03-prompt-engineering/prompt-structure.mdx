@@ -1,0 +1,136 @@
+---
+title: "Prompt Structure"
+description: "Order, sections and delimiters that make prompts reliable."
+phase: "phase-03"
+order: 3
+duration: 20
+objectives:
+  - "Organise prompts into clearly delimited sections"
+  - "Order long content before the question for better results"
+  - "Build a reusable prompt template for documents and questions"
+milestone: "Structured assistant"
+---
+
+<What>
+
+You will learn how to **structure** a prompt: which sections it needs, how to delimit them with tags, and in which order to place them. You'll write `build_prompt()`, the template your RAG pipeline will fill with retrieved documents in Phase 5.
+
+</What>
+
+<Why>
+
+As prompts grow to include documents, instructions, examples and questions, unstructured text becomes ambiguous: is this sentence an instruction or part of a document? Structure makes prompts easier for models to follow, easier for you to read and debug, and safe to fill programmatically.
+
+</Why>
+
+<Analogy title="A well-organised briefing pack">
+
+A good briefing pack has labelled tabs: Background, Documents, Your Task, The Question. Reference material goes first so it's been read by the time you reach the task; the actual question goes last, so it's fresh when you start answering. Nobody confuses an appendix with an instruction.
+
+</Analogy>
+
+<Technical>
+
+- **Delimit sections with XML-style tags** (`documents`, `instructions`, `question`). Claude was trained to pay attention to tags like these. Use consistent names and refer to them in instructions ("using the documents above").
+- **Put long content first, the question last.** For long documents, placing them at the top and the query at the end measurably improves answer quality.
+- **Number or label documents** (`document index="1"`) so the model can refer to them. That's the foundation of citations in Phase 5.
+- **Keep stable parts stable.** Reusing the same system prompt and structure improves consistency and makes prompt caching (Phase 7) effective.
+- Build prompts with **functions, not string concatenation spread across files**, so structure is enforced in one place.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Prompt Engine** now owns a template: documents → instructions → question. The Retriever will fill the documents section in Phase 5.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/prompts.py (addition)"
+  code={String.raw`def build_prompt(question: str, documents: list[str] | None = None) -> str:
+    parts: list[str] = []
+    if documents:
+        docs = "\n".join(
+            f'<document index="{i}">\n{text}\n</document>'
+            for i, text in enumerate(documents, start=1)
+        )
+        parts.append(f"<documents>\n{docs}\n</documents>")
+        parts.append(
+            "<instructions>\nAnswer the question using only the documents above. "
+            "If they don't contain the answer, say that you don't know.\n</instructions>"
+        )
+    parts.append(f"<question>{normalise_question(question)}</question>")
+    return "\n\n".join(parts)`}
+  steps={[
+    { lines: "1-2", text: "Documents are optional: without them, the prompt is just the question, so the same function works before and after RAG." },
+    { lines: "3-8", text: "Each document is wrapped and numbered (index 1, 2, ...), then the set is wrapped in a documents tag. Long content goes first." },
+    { lines: "9-12", text: "Task instructions come after the documents and refer to them explicitly ('the documents above')." },
+    { lines: "13-14", text: "The question goes last, cleaned by normalise_question(). Sections are separated by blank lines for readability." }
+  ]}
+/>
+
+<Code
+  filename="Output of build_prompt('How many leave days?', ['Employees get 25 days of leave.'])"
+  lang="text"
+  code={String.raw`<documents>
+<document index="1">
+Employees get 25 days of leave.
+</document>
+</documents>
+
+<instructions>
+Answer the question using only the documents above. If they don't contain the answer, say that you don't know.
+</instructions>
+
+<question>How many leave days?</question>`}
+/>
+
+Update `build_user_message()` to use the template:
+
+<Code
+  filename="knowledge-assistant/app/prompts.py (change)"
+  code={String.raw`def build_user_message(question: str, documents: list[str] | None = None) -> dict:
+    return {"role": "user", "content": build_prompt(question, documents)}`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add `build_prompt()` and update `build_user_message()`.
+2. Call `/ask` with a temporary hard-coded document list (for example, a fake leave policy) and ask a question it answers, then one it doesn't.
+3. Swap the order (question first, documents last) on a long document and compare the answers.
+4. Test that documents are numbered from 1 and that the question is always the last section.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Mixing instructions and data in one paragraph.", fix: "Separate them into tagged sections." },
+    { mistake: "Putting the question before long documents.", fix: "Place long content first and the question at the end." },
+    { mistake: "Inconsistent tag names across prompts.", fix: "Pick names once, reuse them and reference them in instructions." },
+    { mistake: "Building prompts ad hoc in route handlers.", fix: "Centralise templates in the Prompt Engine." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Where should a long document go relative to the question?", options: ["After the question", "Before the question", "In a separate request", "In the system prompt only"], answer: 1, explain: "Long content first, query last, improves results on long inputs." },
+    { q: "Why number documents?", options: ["Models need numbers to read", "So answers can reference specific sources, enabling citations", "To reduce tokens", "For sorting"], answer: 1, explain: "Labels give the model a way to point at sources." },
+    { q: "What's the benefit of XML-style tags?", options: ["They're required JSON", "They clearly separate sections so instructions and data don't blur", "They encrypt content", "They shorten prompts"], answer: 1, explain: "Tags make structure explicit and referenceable." }
+  ]}
+/>
+
+<Integration>
+
+`build_prompt()` is ready to receive retrieved documents. The Prompt Engine now controls the role (system prompt), input (user message) and structure. Next, you'll show the model what good answers look like with **examples**.
+
+</Integration>

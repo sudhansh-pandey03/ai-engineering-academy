@@ -1,0 +1,119 @@
+---
+title: "What is Artificial Intelligence?"
+description: "A practical definition of AI and where AI engineering fits."
+phase: "phase-02"
+order: 1
+duration: 15
+objectives:
+  - "Define AI, machine learning, deep learning and LLMs and how they nest"
+  - "Distinguish AI research, ML engineering and AI engineering"
+  - "Record the first architecture decision for your assistant"
+milestone: "First AI response"
+---
+
+<What>
+
+You will build a clear, practical mental map of **artificial intelligence**: what the term covers, how machine learning, deep learning and large language models fit inside it, and what an **AI engineer** actually does compared with researchers and ML engineers.
+
+</What>
+
+<Why>
+
+"AI" is used for everything from spam filters to chatbots, which makes it hard to reason about. Engineers need precise categories to make decisions: Do we train a model or use one? Do we need labelled data? What can go wrong? This phase connects a real model to your backend. Knowing exactly what kind of system you're plugging in prevents both over-trust and under-use.
+
+</Why>
+
+<Analogy title="Vehicles, cars, electric cars, one specific model">
+
+AI is like "vehicles": anything that gets you somewhere. Machine learning is "cars", the vehicles that learn their behaviour from experience instead of following rails. Deep learning is "electric cars", one powerful way to build them. LLMs are one specific, very capable model line. An AI engineer is less like the person designing batteries and more like the one building a delivery company on top of those cars: choosing them, integrating them, making them safe and reliable.
+
+</Analogy>
+
+<Technical>
+
+- **Artificial intelligence**: systems that perform tasks associated with human intelligence: perception, language, reasoning, decision-making. Includes hand-written rule systems.
+- **Machine learning (ML)**: systems that learn patterns from data rather than explicit rules.
+- **Deep learning**: ML using multi-layer neural networks that learn their own features from raw data.
+- **Large language models (LLMs)**: deep learning models trained on very large text corpora to predict the next token; general-purpose enough to summarise, answer, classify, extract and write code.
+- **Roles**: AI *researchers* invent new models and methods. *ML engineers* train, fine-tune and serve models. **AI engineers** build products on top of existing models: prompts, retrieval, tools, evaluation, guardrails and deployment. That last role is what this curriculum teaches.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+This phase builds the **LLM Client**: the component that turns your backend into an AI application. Before writing code, you'll document *what* kind of AI you are integrating and why.
+
+</Architecture>
+
+<CodeSection>
+
+Engineering teams record important choices as short **Architecture Decision Records** (ADRs). Here is your first one:
+
+<CodeWalkthrough
+  lang="markdown"
+  filename="knowledge-assistant/docs/decisions.md"
+  code={String.raw`# Architecture Decisions
+
+## ADR-001: Build on a pretrained LLM, don't train a model
+
+**Status:** accepted
+
+**Context:** The assistant must answer questions about company documents
+(HR, IT, finance). We have no labelled training data and no ML team.
+
+**Decision:** Use a hosted, pretrained large language model for language
+understanding and generation. Supply company knowledge at request time
+(retrieval, Phase 5) instead of training it into the model.
+
+**Consequences:**
+- Fast to build; quality improves as providers release better models.
+- Costs are per request (tokens), so we must measure and control usage.
+- The model can be wrong or invent facts, so answers need grounding,
+  citations and evaluation (Phases 5 and 7).`}
+  steps={[
+    { lines: "1-5", text: "Each decision gets a number, a short title and a status. Decisions can later be superseded, but never silently changed." },
+    { lines: "7-8", text: "Context: the facts that forced a decision. Future readers need this to judge whether the decision still makes sense." },
+    { lines: "10-12", text: "The decision itself, stated plainly. Note the key AI-engineering idea: knowledge comes from retrieval, not from training." },
+    { lines: "14-18", text: "Consequences, good and bad. Writing down the risks (cost, invented facts) creates the to-do list for later phases." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `docs/decisions.md` in your repository with ADR-001.
+2. For each of these, decide whether it is rules-based AI, classic ML, deep learning or an LLM: a keyword spam filter; a house-price predictor trained on past sales; a face unlock feature; a chatbot that drafts emails.
+3. Add one sentence to the ADR's Context about who will use your assistant.
+4. Commit: `git commit -m "Record ADR-001: use a pretrained LLM"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Treating 'AI' and 'LLM' as synonyms.", fix: "LLMs are one family inside deep learning; many AI problems are better solved with rules or classic ML." },
+    { mistake: "Assuming you must train a model to build an AI product.", fix: "Most AI engineering uses pretrained models plus prompting, retrieval and tools." },
+    { mistake: "Believing the model 'knows' your company's data.", fix: "A pretrained model knows only its training data; your data must be supplied at request time." },
+    { mistake: "Skipping written decisions because the project is small.", fix: "Short ADRs take minutes and make your reasoning visible to teammates and interviewers." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Which statement about the AI hierarchy is correct?", options: ["Machine learning contains AI", "LLMs are a kind of deep learning model", "Deep learning and LLMs are unrelated", "Rule-based systems are a kind of deep learning"], answer: 1, explain: "AI ⊃ machine learning ⊃ deep learning ⊃ LLMs." },
+    { q: "What does an AI engineer primarily do?", options: ["Invent new neural architectures", "Build reliable products on top of existing models", "Label training data", "Design GPUs"], answer: 1, explain: "AI engineering focuses on integration, retrieval, tools, evaluation, safety and deployment around pretrained models." },
+    { q: "How will your assistant know about company documents?", options: ["The LLM already knows them", "By training a new model", "By retrieving relevant text at request time", "By memorising every question"], answer: 2, explain: "ADR-001: knowledge is supplied at request time through retrieval (RAG, Phase 5)." }
+  ]}
+/>
+
+<Integration>
+
+`docs/decisions.md` now records the most important decision of the project: build on a pretrained LLM and supply knowledge at request time. Next you'll see *how* models learn, and why that means you're not training one.
+
+</Integration>

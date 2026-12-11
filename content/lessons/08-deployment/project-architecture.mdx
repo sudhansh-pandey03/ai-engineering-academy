@@ -1,0 +1,137 @@
+---
+title: "Project Architecture"
+description: "Review the complete system and its boundaries."
+phase: "phase-08"
+order: 1
+duration: 20
+objectives:
+  - "Describe every component of the finished assistant and its responsibility"
+  - "Identify the system's boundaries, data stores and external dependencies"
+  - "Update the architecture document to match the code"
+milestone: "Deployed capstone"
+---
+
+<What>
+
+You will step back and review the complete **AI Knowledge Assistant**: every component, what it's responsible for, how requests flow, where data lives and which external services it depends on. Then you'll update `docs/architecture.md` to describe the system you're about to deploy.
+
+</What>
+
+<Why>
+
+Over seven phases the codebase grew lesson by lesson. Before deploying, you need the whole picture: what runs where, what must persist, what needs secrets, and what breaks if a dependency fails. That picture guides the Dockerfile, configuration, tests and monitoring in this phase, and it's what you'll walk through in interviews.
+
+</Why>
+
+<Analogy title="The as-built drawings">
+
+After a building is finished, architects produce "as-built" drawings showing how it was actually constructed, not just the original plan. Maintenance crews, inspectors and future renovators rely on them. Your updated architecture document is the as-built drawing of your assistant.
+
+</Analogy>
+
+<Technical>
+
+The finished system, by layer:
+
+- **API layer** (`app/main.py`): FastAPI routes, request ids, rate limits, guardrails at the edges.
+- **Ingestion** (`ingest.py`, `parsers.py`, `cleaning.py`, `chunking.py`): upload → parse → clean → chunk → embed → store.
+- **Knowledge** (`embeddings.py`, `vector_store.py`): local embedding model and a persistent Chroma collection. This is the only stateful component besides memory files.
+- **Answering** (`retrieval.py`, `rerank.py`, `context.py`, `rag.py`, `prompts.py`): the grounded, cited RAG workflow.
+- **Agent** (`agent.py`, `tools.py`, `planner.py`, `memory.py`, `approval.py`, `workflows.py`): bounded, tool-using runs with approval.
+- **Model access** (`llm.py`): every call to the Claude API, with usage, cost and caching.
+- **Production controls** (`guardrails.py`, `grounding_check.py`, `telemetry.py`, `rate_limit.py`, `cache.py`, `costs.py`).
+- **Quality** (`evals/`, `tests/`).
+
+Boundaries to note:
+
+- **External dependencies**: the Claude API (needs a key and network access) and the model download from Hugging Face at build time.
+- **Persistent data**: `data/chroma` and `data/memory` must survive restarts and deploys.
+- **In-memory state** (rate limits, caches, pending approvals) is per process, so deploy a **single instance** until these move to shared storage.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+This is the full map. Every component is in place; this phase adds the **Container**, **CI Pipeline** and **Cloud** layers around it.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  lang="markdown"
+  filename="knowledge-assistant/docs/architecture.md (final sections)"
+  code={String.raw`## Components
+
+| Layer | Modules | Responsibility |
+| --- | --- | --- |
+| API | main.py, telemetry.py, rate_limit.py | HTTP, request ids, limits, error mapping |
+| Ingestion | ingest.py, parsers.py, cleaning.py, chunking.py | Files to clean, page-aware chunks |
+| Knowledge | embeddings.py, vector_store.py | Local embeddings, persistent Chroma index |
+| Answering | retrieval.py, rerank.py, context.py, rag.py, prompts.py | Grounded, cited answers |
+| Agent | agent.py, tools.py, planner.py, memory.py, approval.py | Bounded tool use with approval |
+| Model | llm.py, costs.py, cache.py | Claude API calls, usage, cost, caching |
+| Safety | guardrails.py, grounding_check.py | Input/output checks, grounding flags |
+
+## Data and state
+
+- Persistent: data/chroma (vector index), data/memory (sessions), data/tickets.jsonl
+- In memory, per process: rate-limit buckets, answer cache, pending approvals
+- Consequence: run one instance with a persistent disk until state moves to Redis/Postgres
+
+## External dependencies
+
+- Claude API: ANTHROPIC_API_KEY; failures map to 502/503 with clear messages
+- Hugging Face model downloads at image build time, not at runtime
+
+## Deployment shape
+
+Docker image (python:3.12-slim, non-root) on a managed container platform,
+one instance, persistent disk mounted at /app/data, health check on /health.`}
+  steps={[
+    { lines: "1-11", text: "A component table: layer, modules and one-line responsibility. (Inside a Markdown file on GitHub, tables render fine.)" },
+    { lines: "13-17", text: "Where state lives, and the consequence of in-memory state: a single instance for now." },
+    { lines: "19-22", text: "External dependencies and how their failures surface." },
+    { lines: "24-27", text: "The deployment shape the rest of this phase implements." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Update `docs/architecture.md` so every module in `app/` appears in the component table, and remove anything that no longer exists.
+2. Draw the request flow for `/ask` (on paper or with a diagram tool) and check it against your spans in the logs.
+3. List every environment variable your app reads; you'll need the list for deployment.
+4. Commit: `git commit -m "Final architecture document"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Architecture docs that describe the plan, not the code.", fix: "Update them from the actual modules before each release." },
+    { mistake: "Forgetting where state lives.", fix: "List persistent and in-memory state explicitly; it decides how you deploy and scale." },
+    { mistake: "Scaling to many instances with in-memory state.", fix: "Stay at one instance or move state to shared storage first." },
+    { mistake: "Hiding external dependencies.", fix: "Document them with their failure behaviour." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Which data must survive deploys and restarts?", options: ["The answer cache", "The Chroma index and memory files", "Rate-limit buckets", "Python bytecode"], answer: 1, explain: "They hold ingested knowledge and user sessions." },
+    { q: "Why deploy a single instance for now?", options: ["It's cheaper", "Rate limits, caches and approvals live in process memory", "Docker requires it", "The model needs it"], answer: 1, explain: "Multiple instances would each have their own state." },
+    { q: "When should the architecture document be updated?", options: ["Never", "Whenever the system changes, and before each release", "Only at the start", "After incidents only"], answer: 1, explain: "Docs must match the code to be useful." }
+  ]}
+/>
+
+<Integration>
+
+`docs/architecture.md` now describes the system as built, including its state and dependencies. Next you'll package it: **Docker**.
+
+</Integration>

@@ -1,0 +1,144 @@
+---
+title: "Model Inference"
+description: "What happens between sending a prompt and receiving an answer."
+phase: "phase-02"
+order: 6
+duration: 20
+objectives:
+  - "Describe the inference pipeline: tokenize, prefill, decode, stop"
+  - "Read stop reasons and usage data from a model response"
+  - "Create the LLMClient wrapper that every model call will go through"
+milestone: "First AI response"
+---
+
+<What>
+
+You will follow a request through **inference**, the process of running a trained model to produce output, and build `app/llm.py`: a small `LLMClient` class that is the single place your assistant talks to the model.
+
+</What>
+
+<Why>
+
+Inference explains the numbers you'll monitor in production: time to first token, tokens per second, stop reasons and usage. And wrapping the SDK in your own class means retries, logging, cost tracking, testing with a fake model and future model changes all happen in one file instead of across your codebase.
+
+</Why>
+
+<Analogy title="A restaurant kitchen">
+
+You hand over an order (the prompt). The kitchen first reads the whole order and preps everything at once: that's **prefill**, and it's why long orders take longer before anything comes out. Then dishes leave one at a time: that's **decoding**, one token after another. The meal ends when the order is complete, or when the kitchen hits the limit you set ("max 3 courses").
+
+</Analogy>
+
+<Technical>
+
+- **Tokenize**: the prompt becomes token IDs.
+- **Prefill**: the model processes all input tokens in parallel. Long inputs mean a longer wait before the first output token (**time to first token**, TTFT).
+- **Decode**: output tokens are generated one at a time, each depending on all previous ones. Speed is measured in **output tokens per second**.
+- **Stop**: generation ends with a **stop reason**. With the Claude API you'll see `end_turn` (finished naturally), `max_tokens` (hit your cap; the answer is cut off), `stop_sequence`, `tool_use` (Phase 3) or `refusal` (the model declined for safety reasons).
+- Responses include **usage**: `input_tokens` and `output_tokens`, the basis of your cost tracking.
+- Current Claude models can **think** before answering. Instead of tuning sampling knobs, you control depth and spend with an **effort** setting (next lesson).
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+`app/llm.py` is the **LLM Client** box in your architecture. Routes never import the SDK directly; they call `LLMClient`.
+
+</Architecture>
+
+<CodeSection>
+
+Install the official SDK and pin it in `requirements.txt` (`pip install anthropic`, then `pip freeze | grep anthropic`). For credentials on your own machine, sign in with `ant auth login` (from Anthropic's CLI), or set `ANTHROPIC_API_KEY` in `.env`. Never commit it.
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/llm.py"
+  code={String.raw`from dataclasses import dataclass
+
+import anthropic
+
+from app.config import settings
+
+
+class LLMError(Exception):
+    pass
+
+
+@dataclass
+class LLMResult:
+    text: str
+    stop_reason: str
+    input_tokens: int
+    output_tokens: int
+
+
+class LLMClient:
+    def __init__(self) -> None:
+        self.client = anthropic.AsyncAnthropic()
+
+    async def complete(self, system: str, messages: list[dict]) -> LLMResult:
+        response = await self.client.messages.create(
+            model=settings.llm_model,
+            max_tokens=settings.llm_max_tokens,
+            system=system,
+            messages=messages,
+            output_config={"effort": settings.llm_effort},
+        )
+        if response.stop_reason == "refusal":
+            raise LLMError("The model declined to answer this request.")
+        text = "".join(block.text for block in response.content if block.type == "text")
+        return LLMResult(
+            text=text,
+            stop_reason=response.stop_reason,
+            input_tokens=response.usage.input_tokens,
+            output_tokens=response.usage.output_tokens,
+        )`}
+  steps={[
+    { lines: "8-9", text: "One exception type for model problems, so routes can turn them into clean HTTP errors." },
+    { lines: "12-17", text: "LLMResult is your own return type: the text plus the metadata you'll log and bill. Routes never touch raw SDK objects." },
+    { lines: "20-22", text: "AsyncAnthropic() finds credentials automatically (ANTHROPIC_API_KEY or an ant auth login profile). It includes timeouts and retries for transient errors, as you built by hand in Phase 1." },
+    { lines: "24-31", text: "The Messages API call. Model, output cap and effort come from settings (next lesson). The system prompt is separate from the conversation messages." },
+    { lines: "32-33", text: "Always check the stop reason before using content. A refusal is a normal, successful HTTP response that you must handle." },
+    { lines: "34", text: "The response content is a list of blocks. Keep only text blocks; thinking or tool blocks are handled elsewhere." },
+    { lines: "35-40", text: "Return text, stop reason and token usage. A stop_reason of max_tokens means the answer was cut off: worth logging." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Install `anthropic`, add it to `requirements.txt`, and create `app/llm.py`.
+2. Sign in with `ant auth login`, or put `ANTHROPIC_API_KEY` in `.env` (which `.gitignore` already excludes).
+3. Wait to run it until the next lesson adds `llm_model`, `llm_effort` and `llm_max_tokens` to your settings.
+4. In a comment, list what you'd log for every call: model, stop reason, input and output tokens, duration.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Calling the SDK directly from many routes.", fix: "Wrap it once; one place for configuration, logging, errors and tests." },
+    { mistake: "Reading response.content[0].text without checking anything.", fix: "Check stop_reason (including refusal) and filter for text blocks." },
+    { mistake: "Ignoring max_tokens stops.", fix: "A max_tokens stop means a truncated answer; log it and raise the cap or shorten the task." },
+    { mistake: "Hard-coding an API key in code.", fix: "Let the SDK read credentials from the environment or your signed-in profile." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why does a very long prompt increase time to first token?", options: ["The model types slower", "Prefill must process all input tokens before the first output token", "Long prompts are queued", "It doesn't"], answer: 1, explain: "Prefill processes the whole input before decoding begins." },
+    { q: "A response has stop_reason 'max_tokens'. What happened?", options: ["The model finished normally", "The answer was cut off at your output limit", "The model refused", "A tool was called"], answer: 1, explain: "Generation stopped because it reached max_tokens; the answer is incomplete." },
+    { q: "Why wrap the SDK in an LLMClient class?", options: ["The SDK requires it", "To centralise configuration, error handling, logging and testing", "To make calls faster", "To avoid paying for tokens"], answer: 1, explain: "A single wrapper keeps model concerns in one replaceable, testable place." }
+  ]}
+/>
+
+<Integration>
+
+`app/llm.py` exists: one class, one method, the gateway for every model call. It reads three settings that don't exist yet; the next lesson adds them while explaining how models choose their words.
+
+</Integration>

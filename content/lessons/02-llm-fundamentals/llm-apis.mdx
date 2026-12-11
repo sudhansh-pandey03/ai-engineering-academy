@@ -1,0 +1,157 @@
+---
+title: "LLM APIs"
+description: "Make your first real model call and handle its response safely."
+phase: "phase-02"
+order: 9
+duration: 30
+objectives:
+  - "Explain the structure of a Messages API request and response"
+  - "Expose POST /ask that calls the model through LLMClient"
+  - "Handle API errors, refusals and truncation and map them to HTTP responses"
+milestone: "First AI response"
+---
+
+<What>
+
+You will connect everything from this phase: a `POST /ask` endpoint that validates the question, sends it to the model through `LLMClient`, and returns a typed answer, with proper handling for everything that can go wrong.
+
+</What>
+
+<Why>
+
+This is the moment your backend becomes an AI application. It's also where most production bugs start: unhandled rate limits, truncated answers shown as complete, error messages leaking internal details. Getting the first call right sets the pattern for every model call that follows.
+
+</Why>
+
+<Analogy title="Sending a well-formed letter">
+
+The API request is a letter with fixed sections: who it's for (the model), house rules for the reader (system prompt), the conversation so far (messages), and how long a reply you'll accept (max_tokens). The reply comes in an envelope with metadata: why the writer stopped, and how many words were read and written. You check the envelope before trusting the letter.
+
+</Analogy>
+
+<Technical>
+
+- **Request**: `model`, `max_tokens`, optional `system`, and `messages`, a list of `user` and `assistant` turns that must start with a `user` turn.
+- **Response**: `content` (a list of blocks such as `text`), `stop_reason` and `usage`.
+- **Errors to expect**: authentication (401), rate limits (429), overload and server errors (5xx), and invalid requests (400). The SDK retries transient errors automatically a couple of times; after that, it raises typed exceptions like `anthropic.RateLimitError` and `anthropic.APIStatusError`.
+- **Your API's contract**: map model problems to honest HTTP codes. 502 when the upstream model fails, 503 if it's overloaded, and never leak raw provider errors or keys to clients.
+- **Dependency injection**: FastAPI's `Depends(get_llm)` lets tests swap in `FakeLLM`.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The first live path through your architecture: **API Server → LLM Client → model**, returning an answer to the user.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/main.py (addition)"
+  code={String.raw`import logging
+
+import anthropic
+from fastapi import Depends, HTTPException
+
+from app.llm import ChatModel, LLMError, get_llm
+from app.schemas import Answer, Question
+
+logger = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = "You are a helpful assistant. Answer clearly and concisely."
+
+
+@app.post("/ask", response_model=Answer)
+async def ask(question: Question, llm: ChatModel = Depends(get_llm)) -> Answer:
+    messages = [{"role": "user", "content": question.question}]
+    try:
+        result = await llm.complete(SYSTEM_PROMPT, messages)
+    except LLMError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except anthropic.RateLimitError:
+        raise HTTPException(status_code=503, detail="The assistant is busy. Try again shortly.")
+    except anthropic.APIError:
+        logger.exception("LLM call failed")
+        raise HTTPException(status_code=502, detail="The language model is unavailable.")
+
+    if result.stop_reason == "max_tokens":
+        logger.warning("Answer truncated at max_tokens")
+    return Answer(answer=result.text, sources=[])`}
+  steps={[
+    { lines: "6-7", text: "Routes import your own abstractions (ChatModel, LLMError) and schemas, not SDK response types." },
+    { lines: "11", text: "A placeholder system prompt. Phase 3 replaces it with a versioned prompt in app/prompts.py." },
+    { lines: "14-15", text: "Question validates the input (3 to 2000 characters) before any tokens are spent. Depends(get_llm) injects the model, so tests can override it." },
+    { lines: "16", text: "A one-turn conversation: just the user's question. Conversation history comes later." },
+    { lines: "19-20", text: "A refusal is a deliberate model decision, not a server fault, so the client gets a clear 422 with the message." },
+    { lines: "21-22", text: "Rate limited even after the SDK's retries: return 503 with a friendly message." },
+    { lines: "23-25", text: "Any other API error: log the full details server-side and return a generic 502. Raw provider errors never reach the client." },
+    { lines: "27-29", text: "Truncation is logged so you can spot when max_tokens is too low. Sources stay empty until RAG in Phase 5." }
+  ]}
+/>
+
+<Callout type="tip">For production on Claude Opus 5.5, the API supports server-side fallbacks: with the beta `server-side-fallback-2026-07-01` and `fallbacks="default"`, a request the model declines can be retried on another model automatically. Keep it in mind for Phase 8; this lesson keeps the call minimal so every part is visible.</Callout>
+
+Test it without spending tokens by overriding the dependency:
+
+<Code
+  filename="knowledge-assistant/tests/test_ask.py"
+  code={String.raw`from fastapi.testclient import TestClient
+
+from app.llm import FakeLLM, get_llm
+from app.main import app
+
+app.dependency_overrides[get_llm] = lambda: FakeLLM("Paris")
+client = TestClient(app)
+
+
+def test_ask_returns_model_answer():
+    response = client.post("/ask", json={"question": "Capital of France?"})
+    assert response.status_code == 200
+    assert response.json()["answer"] == "Paris"
+
+
+def test_ask_rejects_short_question():
+    assert client.post("/ask", json={"question": "Hi"}).status_code == 422`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add the `/ask` route and run `uvicorn app.main:app --reload`.
+2. In the interactive docs at `/docs`, ask a real question and inspect the answer. This makes a billed API call.
+3. Run `pytest`. Both tests pass without network access.
+4. Temporarily set `LLM_MAX_TOKENS=20`, ask for a long explanation and find the truncation warning in the logs.
+5. Commit: `git commit -m "Add POST /ask"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Returning raw exception text from the provider to users.", fix: "Log details server-side; return a clear, generic message with the right status code." },
+    { mistake: "Writing tests that call the real API.", fix: "Override the model dependency with FakeLLM; keep real calls for a few marked integration tests." },
+    { mistake: "Silently returning truncated answers.", fix: "Check stop_reason and log or signal max_tokens stops." },
+    { mistake: "Skipping input validation because 'the model will handle it'.", fix: "Validate first: invalid input should cost zero tokens." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Which status code fits 'the upstream model API failed'?", options: ["200", "400", "502", "404"], answer: 2, explain: "502 Bad Gateway: your server got a bad response from an upstream service." },
+    { q: "How do the tests avoid calling the real model?", options: ["They mock HTTP globally", "app.dependency_overrides replaces get_llm with FakeLLM", "They use a test API key", "They skip the route"], answer: 1, explain: "Dependency injection lets tests swap the model implementation." },
+    { q: "Where must the messages list start?", options: ["With an assistant turn", "With a user turn", "With the system prompt", "Anywhere"], answer: 1, explain: "Messages alternate and must begin with a user turn; the system prompt is a separate parameter." }
+  ]}
+/>
+
+<Integration>
+
+`POST /ask` works: your backend calls a real model and returns a typed, validated answer, with tests that run offline. One problem remains: users stare at a spinner until the whole answer is ready. Next: **streaming**.
+
+</Integration>

@@ -1,0 +1,142 @@
+---
+title: "Latency Optimization"
+description: "Find where time goes and make the assistant feel fast."
+phase: "phase-07"
+order: 12
+duration: 20
+objectives:
+  - "Distinguish total latency from time to first token"
+  - "Use traces to find the slowest pipeline steps"
+  - "Apply warm-up, parallelism and streaming to the RAG endpoint"
+milestone: "Production-ready"
+---
+
+<What>
+
+You will make the assistant feel fast: warm up models at startup, run independent work in parallel, and stream RAG answers, sending the sources first and then tokens as they're generated, so users see progress within a second or two.
+
+</What>
+
+<Why>
+
+Users judge AI products by how long they stare at a spinner. A RAG answer has several steps, and the model call alone can take seconds. You can't make the model think faster, but you can remove cold starts, avoid waiting for things one at a time, and show useful output early. Perceived speed often matters more than total time.
+
+</Why>
+
+<Analogy title="A restaurant that feels quick">
+
+A good restaurant brings bread and drinks while the main course cooks, preps ingredients before opening time and cooks dishes for one table in parallel. The steak takes as long as it takes, but the meal feels fast because nobody sits in front of an empty table.
+
+</Analogy>
+
+<Technical>
+
+- **Measure first**: your spans show the breakdown. Typically generation dominates, then reranking, then retrieval.
+- **Time to first token (TTFT)** is what users feel; streaming makes it short. Total latency still matters for throughput and cost.
+- **Cold starts**: the first request after startup loads the embedding and reranker models, which takes seconds. Load them during startup (FastAPI `lifespan`), not on the first user request.
+- **Parallelism**: run independent steps concurrently, such as the per-document steps in workflows and multiple tool calls.
+- **Less work**: fewer, shorter context chunks reduce prefill time. Prompt caching shortens TTFT for long stable prefixes. Answer caching skips everything.
+- **Streaming RAG**: retrieval must finish before generation starts, but you can send the **sources** immediately and then stream the answer tokens.
+- **Effort**: lower effort settings reduce thinking time for simple questions. Measure the quality trade-off with your evaluations.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+**Performance** now covers latency: warm models, streaming-first answers, and traces to verify improvements.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/main.py (lifespan warm-up)"
+  code={String.raw`@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.http = create_client()
+    with span("warmup"):
+        await run_in_threadpool(embed_query, "warm up")
+        await run_in_threadpool(get_reranker)
+    yield
+    await app.state.http.aclose()`}
+  steps={[
+    { lines: "3", text: "The shared HTTP client from Phase 1, created once." },
+    { lines: "4-6", text: "Load the embedding model and the reranker at startup, in worker threads, timed by a span. The first user no longer pays for it." },
+    { lines: "7-8", text: "The app serves requests; on shutdown, resources are closed." }
+  ]}
+/>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/main.py (streaming RAG)"
+  code={String.raw`@app.post("/ask/stream", dependencies=[Depends(limit(1))])
+async def ask_stream(question: Question) -> StreamingResponse:
+    candidates = await run_in_threadpool(retrieve, question.question, store)
+    best = flag_poisoned_chunks(await run_in_threadpool(rerank, question.question, candidates))
+    context, sources = build_context(best)
+    content = f"{context}\n\n<question>{normalise_question(question.question)}</question>"
+    llm = LLMClient()
+
+    async def events():
+        yield sse("sources", {"sources": [{"index": i, "filename": s.filename, "page": s.page} for i, s in enumerate(sources, 1)]})
+        if not sources:
+            yield sse("token", {"text": NOT_FOUND.answer})
+            yield sse("done", {})
+            return
+        try:
+            async for text in llm.stream(RAG_SYSTEM_PROMPT, [{"role": "user", "content": content}]):
+                yield sse("token", {"text": text})
+            yield sse("done", {})
+        except (LLMError, anthropic.APIError):
+            logger.exception("Streaming RAG failed")
+            yield sse("error", {"message": "The answer could not be completed."})
+
+    return StreamingResponse(events(), media_type="text/event-stream")`}
+  steps={[
+    { lines: "1-2", text: "The streaming endpoint from Phase 2, now rate-limited and running the full RAG pipeline." },
+    { lines: "3-6", text: "Retrieval, reranking with poisoned-chunk filtering, and context building happen before the stream starts, so bad input still gets a normal error status." },
+    { lines: "10", text: "The first event lists the sources. The UI can show them immediately, before the first answer token exists." },
+    { lines: "11-14", text: "No sources: stream the not-found answer without calling the model." },
+    { lines: "15-21", text: "Stream the grounded answer token by token, with done and error events as before. The [n] markers in the text match the source indices already sent." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add the warm-up to `lifespan` and restart. The first `/ask` should now be as fast as later ones (compare spans).
+2. Update `/ask/stream` and watch it with `curl -N`: the `sources` event arrives first, then tokens.
+3. Measure TTFT (time to the first `token` event) against the total time of `POST /ask` for five questions.
+4. From your traces, list the three slowest steps and one improvement for each. Implement one and re-measure.
+5. Commit: `git commit -m "Warm-up and streaming RAG"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Optimising without traces.", fix: "Measure per-step latency first; fix the biggest contributor." },
+    { mistake: "Loading models on the first request.", fix: "Warm them up at startup." },
+    { mistake: "Waiting for the whole answer before showing anything.", fix: "Stream, and send sources first." },
+    { mistake: "Cutting quality for speed without measuring.", fix: "Check evaluations after latency changes, like any other change." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What does streaming mainly reduce?", options: ["Total generation time", "Time to first visible output", "Token cost", "Retrieval time"], answer: 1, explain: "Users see output sooner even if total time is similar." },
+    { q: "Why warm up models in lifespan?", options: ["It's required", "So the first user request doesn't pay the model-loading time", "To save memory", "To cache answers"], answer: 1, explain: "Cold-start work moves to startup." },
+    { q: "Why can the sources be sent before the answer?", options: ["They're random", "Retrieval finishes before generation starts, so they're already known", "The model sends them", "They're cached"], answer: 1, explain: "The pipeline order makes sources available first." }
+  ]}
+/>
+
+<Integration>
+
+The assistant warms up at startup and streams grounded answers with sources first. One production topic remains: a complete **security** review of the whole system.
+
+</Integration>

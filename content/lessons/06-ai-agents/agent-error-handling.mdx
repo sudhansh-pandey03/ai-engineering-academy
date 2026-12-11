@@ -1,0 +1,165 @@
+---
+title: "Error Handling"
+description: "Tools fail. Make failures visible, recoverable and bounded."
+phase: "phase-06"
+order: 9
+duration: 20
+objectives:
+  - "Classify tool failures and return helpful error results"
+  - "Add timeouts and per-tool failure limits"
+  - "Keep internal error details in logs, not in the model's context"
+milestone: "Controlled agent"
+---
+
+<What>
+
+You will move the tool executor into `app/tools.py` and harden it: a `ToolError` type with retry hints, a timeout per call, a limit on repeated failures of the same tool, and safe logging of unexpected exceptions.
+
+</What>
+
+<Why>
+
+Agents meet errors constantly: wrong document ids, timeouts, empty results, bugs. An agent that receives "KeyError: 'x'" may retry the same broken call five times. One that receives "No document with id 'x'. Use search_documents to find valid ids." recovers in one step. And a tool that keeps failing should be switched off for the run, not hammered until the budget is gone.
+
+</Why>
+
+<Analogy title="A helpful error message at a help desk">
+
+"Error 0x80070005" helps nobody. "You don't have access to that folder. Ask your manager to request access through the IT portal" tells you exactly what to do next. Tool errors are help-desk messages for the model: they should explain what happened and suggest the next move.
+
+</Analogy>
+
+<Technical>
+
+Error categories and responses:
+
+- **Expected, user-level errors** (unknown id, nothing found): raise `ToolError` with a clear message and a **hint**. The model sees both.
+- **Timeouts**: bound every call. Return "timed out; try a narrower request".
+- **Unexpected exceptions** (bugs): log the full traceback server-side, and give the model only a short generic message, since internal details can leak data or confuse it.
+- **Repeated failures**: count failures per tool per run. After a limit, disable that tool for the rest of the run.
+- All of these are `tool_result` blocks with `is_error: True`: the conversation stays valid and the model decides what to do next.
+
+`asyncio.wait_for` stops *waiting* after the timeout, but a thread that's already running can't be killed. Tools that call external services should set their own timeouts too (as in Phase 1).
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Tool Registry** owns error policy: how failures are classified, reported, timed out and limited.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/tools.py (additions)"
+  code={String.raw`import asyncio
+import json
+import logging
+from collections import Counter
+
+from fastapi.concurrency import run_in_threadpool
+
+from app.prompts import wrap_untrusted
+
+logger = logging.getLogger(__name__)
+TOOL_TIMEOUT_SECONDS = 15
+MAX_FAILURES_PER_TOOL = 3
+
+
+class ToolError(Exception):
+    def __init__(self, message: str, hint: str = "") -> None:
+        super().__init__(message)
+        self.hint = hint
+
+
+def error_result(tool_use_id: str, message: str) -> dict:
+    return {"type": "tool_result", "tool_use_id": tool_use_id, "content": message, "is_error": True}
+
+
+async def execute_one(block, registry: dict[str, Tool], failures: Counter) -> dict:
+    tool = registry.get(block.name)
+    if tool is None:
+        return error_result(block.id, f"Unknown tool {block.name!r}. Available: {', '.join(registry)}")
+    if failures[tool.name] >= MAX_FAILURES_PER_TOOL:
+        return error_result(block.id, f"{tool.name} is disabled after repeated failures. Continue without it.")
+    try:
+        output = await asyncio.wait_for(run_in_threadpool(tool.handler, **block.input), TOOL_TIMEOUT_SECONDS)
+    except ToolError as exc:
+        failures[tool.name] += 1
+        return error_result(block.id, f"{exc} {exc.hint}".strip())
+    except asyncio.TimeoutError:
+        failures[tool.name] += 1
+        return error_result(block.id, f"{tool.name} timed out. Try a narrower request.")
+    except Exception:
+        failures[tool.name] += 1
+        logger.exception("Tool %s crashed with input %s", tool.name, block.input)
+        return error_result(block.id, f"{tool.name} failed unexpectedly. Try a different approach.")
+    return {"type": "tool_result", "tool_use_id": block.id, "content": wrap_untrusted(json.dumps(output), f"tool {tool.name}")}
+
+
+async def execute_tool_calls(content: list, registry: dict[str, Tool], failures: Counter) -> list[dict]:
+    blocks = [b for b in content if b.type == "tool_use"]
+    return list(await asyncio.gather(*(execute_one(b, registry, failures) for b in blocks)))`}
+  steps={[
+    { lines: "11-12", text: "Error policy as named constants: a timeout per call, and how many failures a tool gets per run." },
+    { lines: "15-18", text: "ToolError carries a message and a hint about what to do instead. Handlers raise it for expected problems." },
+    { lines: "25-28", text: "Unknown tools get the list of real tools, as before." },
+    { lines: "29-30", text: "A tool that has failed too often in this run is switched off, so the model stops retrying it." },
+    { lines: "31-32", text: "Every call is bounded by a timeout." },
+    { lines: "33-35", text: "Expected errors: count the failure and pass message plus hint to the model." },
+    { lines: "36-38", text: "Timeouts: count and suggest a narrower request." },
+    { lines: "39-42", text: "Bugs: log the full traceback for you, and give the model only a short generic message." },
+    { lines: "46-48", text: "The executor now takes a per-run failure Counter. Create it once in run_agent (or on RunState) and pass it in each round." }
+  ]}
+/>
+
+Update the handlers to raise `ToolError` with hints:
+
+<Code
+  filename="knowledge-assistant/app/tools.py (summarize_document)"
+  code={String.raw`texts = store.get_document_texts(document_id, limit=8)
+if not texts:
+    raise ToolError(f"No document with id {document_id!r}.", hint="Use search_documents to find valid document ids.")`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Move the executor into `app/tools.py`, add the error handling, and keep a `Counter` on `RunState`.
+2. Ask the agent to summarise a non-existent document id. Read the trace: does it recover using the hint?
+3. Add a temporary `time.sleep(20)` to a handler and confirm the timeout result.
+4. Test: three failures of the same tool make the fourth call return the "disabled" message without running the handler.
+5. Commit: `git commit -m "Robust tool error handling"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Passing raw tracebacks to the model.", fix: "Log details; give the model a short, actionable message." },
+    { mistake: "Error messages without a next step.", fix: "Include a hint about what to try instead." },
+    { mistake: "No timeout on tool calls.", fix: "Bound every call, and set timeouts inside network tools too." },
+    { mistake: "Letting the model retry a broken tool indefinitely.", fix: "Disable tools after repeated failures in a run." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What should a tool error message include?", options: ["The full stack trace", "What went wrong and a hint for what to do next", "Nothing", "The API key"], answer: 1, explain: "Actionable errors let the model recover." },
+    { q: "What happens after a tool fails MAX_FAILURES_PER_TOOL times in a run?", options: ["The server restarts", "It's disabled for the rest of the run", "The agent crashes", "The limit resets"], answer: 1, explain: "This stops repeated wasted retries." },
+    { q: "Does asyncio.wait_for kill a thread that is still running?", options: ["Yes", "No; it stops waiting, so tools need their own internal timeouts too", "Only on Linux", "Only for HTTP"], answer: 1, explain: "Threads can't be forcibly cancelled; bound I/O inside the tool as well." }
+  ]}
+/>
+
+<Integration>
+
+Tool failures are now informative, bounded and logged. The last piece of a controlled agent: making sure a person approves anything **risky** before it happens.
+
+</Integration>

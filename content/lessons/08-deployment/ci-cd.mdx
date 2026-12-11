@@ -1,0 +1,166 @@
+---
+title: "CI/CD"
+description: "Automatically test, evaluate and build on every push."
+phase: "phase-08"
+order: 5
+duration: 25
+objectives:
+  - "Explain continuous integration and continuous delivery"
+  - "Write a GitHub Actions workflow for lint, tests, evals and Docker builds"
+  - "Gate merges and deploys on quality thresholds"
+milestone: "Deployed capstone"
+---
+
+<What>
+
+You will create `.github/workflows/ci.yml`: on every pull request it lints and tests the code; on every push to `main` it also runs the evaluation suite against a quality threshold and builds the Docker image. Deployment then follows from a green `main`.
+
+</What>
+
+<Why>
+
+Manual checks get skipped, especially on Friday afternoons. CI makes the checks automatic and visible: a pull request that breaks citations or drops evaluation scores shows a red cross before anyone merges it. Continuous delivery means `main` is always deployable, so releasing is routine rather than an event.
+
+</Why>
+
+<Analogy title="A factory's quality-control line">
+
+Every product passes the same inspection stations in the same order: dimensions, function, packaging. Anything that fails is pulled off the line automatically, long before it reaches a customer. CI is that inspection line for every code change.
+
+</Analogy>
+
+<Technical>
+
+- **Continuous integration (CI)**: every change is automatically linted, tested and built.
+- **Continuous delivery (CD)**: every green `main` commit is ready to deploy; many platforms auto-deploy from `main`.
+- **Stages**:
+  1. **lint + test** on every pull request: fast, free and offline.
+  2. **evals** on pushes to `main`: real model calls against the golden dataset, failing below a pass threshold. They cost money, so don't run them on every pull-request commit.
+  3. **docker build**: proves the image builds.
+- **Secrets**: the API key for evals is stored as a GitHub Actions secret and exposed only to the job that needs it. Workflows from forks don't receive secrets.
+- **Quality gates**: `run_evals` exits with a non-zero code when the pass rate is below a threshold, which fails the job.
+- **Branch protection**: require the test job to pass before merging.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **CI Pipeline** component: every change flows through lint, tests, evals and build before it can reach the cloud.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  lang="yaml"
+  filename="knowledge-assistant/.github/workflows/ci.yml"
+  code={String.raw`name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
+      - run: ruff check .
+      - run: pytest
+
+  evals:
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      ANTHROPIC_API_KEY: ${"$"}{{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
+      - run: python -m evals.seed
+      - run: python -m evals.run_evals --min-pass 0.85
+
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t knowledge-assistant:${"$"}{{ github.sha }} .`}
+  steps={[
+    { lines: "3-6", text: "Run on every pull request, and on pushes to main." },
+    { lines: "9-20", text: "The test job: check out, set up Python with pip caching, install CPU-only torch and requirements, then lint and run the offline tests." },
+    { lines: "22-27", text: "Evals run only on pushes to main, after tests pass. The API key comes from repository secrets and is visible only to this job." },
+    { lines: "36-37", text: "Seed a fresh vector store with the fixture documents, then run the evaluations. A pass rate below 85% fails the job." },
+    { lines: "39-44", text: "Build the Docker image, tagged with the commit hash, to prove it still builds." }
+  ]}
+/>
+
+The quality gate in the eval runner:
+
+<Code
+  filename="knowledge-assistant/evals/run_evals.py (end of main)"
+  code={String.raw`import argparse
+import sys
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--min-pass", type=float, default=0.0)
+args = parser.parse_args()
+
+overall = sum(all(r["checks"].values()) for r in results) / len(results)
+print(f"overall pass rate: {overall:.0%}")
+if overall < args.min_pass:
+    sys.exit(f"Evaluation pass rate {overall:.0%} is below {args.min_pass:.0%}")`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Put the documents your golden dataset refers to in `evals/fixtures/`, and write `evals/seed.py` to ingest them into a fresh store.
+2. Add `--min-pass` to `run_evals.py` and the workflow file, and push to a branch.
+3. In your GitHub repository settings, add `ANTHROPIC_API_KEY` as an Actions secret. You do this yourself in the browser; never commit the key.
+4. Open a pull request and watch the test job run. Enable branch protection requiring it.
+5. Merge, and watch evals and the Docker build run on `main`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Running paid evaluations on every pull-request commit.", fix: "Run them on main (or on demand); keep PR checks offline." },
+    { mistake: "Putting API keys in workflow files.", fix: "Use repository secrets, scoped to the job that needs them." },
+    { mistake: "Evals that print scores but never fail.", fix: "Exit non-zero below a threshold so the job turns red." },
+    { mistake: "Merging with red checks.", fix: "Enable branch protection." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Which job should run on every pull request?", options: ["Paid evaluations", "Lint and offline tests", "Production deploy", "None"], answer: 1, explain: "Fast, free checks give quick feedback on every change." },
+    { q: "How does the eval job fail when quality drops?", options: ["It can't", "run_evals exits non-zero below --min-pass", "GitHub detects it automatically", "Docker fails"], answer: 1, explain: "A non-zero exit code fails the step." },
+    { q: "Where does the eval job's API key come from?", options: ["The workflow file", "A GitHub Actions secret", "The Docker image", "The README"], answer: 1, explain: "Secrets are stored encrypted and injected at run time." }
+  ]}
+/>
+
+<Integration>
+
+The **CI Pipeline** checks every change automatically and keeps `main` deployable. Time to put it online: **cloud deployment**.
+
+</Integration>

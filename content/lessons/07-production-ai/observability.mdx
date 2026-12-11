@@ -1,0 +1,156 @@
+---
+title: "Observability"
+description: "Know what your AI system is doing in production."
+phase: "phase-07"
+order: 7
+duration: 20
+objectives:
+  - "Explain logs, metrics and traces and what each answers"
+  - "Give every request an id and emit structured JSON events"
+  - "Choose which AI-specific signals to record"
+milestone: "Production-ready"
+---
+
+<What>
+
+You will create `app/telemetry.py`: middleware that gives every request an **id**, measures its duration and status, and a `log_event()` helper that writes **structured JSON** events, the foundation for tracing, dashboards and alerts.
+
+</What>
+
+<Why>
+
+"The assistant gave a weird answer yesterday" is impossible to investigate without data. Which question? Which documents were retrieved? Which prompt version? How long did it take, and what did it cost? AI systems fail in subtle, content-dependent ways, so observability is how you debug them, prove they work, and notice when they quietly get worse.
+
+</Why>
+
+<Analogy title="A flight data recorder">
+
+Aircraft continuously record what the plane did and what the instruments said. Most of the time nobody reads it. When something goes wrong, it's the only way to reconstruct what happened. Structured logs with request ids are your system's flight recorder.
+
+</Analogy>
+
+<Technical>
+
+- **Logs**: discrete events ("answer generated", "guardrail warned"). **Structured** (JSON) logs can be searched and aggregated; free-text logs can't, at least not reliably.
+- **Metrics**: numbers over time: request rate, error rate, latency percentiles, tokens and cost.
+- **Traces**: the timeline of one request across its steps (retrieve → rerank → generate). Next lesson.
+- **Request ids** tie everything for one request together, and can be returned to users in a header for support.
+- **AI-specific signals**: prompt version, model, effort, retrieved chunk ids and scores, citation count, confidence, guardrail decisions, stop reason, token usage, evaluation flags.
+- **Privacy**: log ids, counts and scores freely. Log question and answer text only if you need it, with PII redacted, access controls and a retention limit.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Observability** component wraps the whole API: every request passes through its middleware, and every module can emit events.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/telemetry.py"
+  code={String.raw`import json
+import logging
+import re
+import time
+import uuid
+from contextvars import ContextVar
+
+from fastapi import Request
+
+request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
+logger = logging.getLogger("telemetry")
+VALID_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+
+
+def log_event(name: str, **fields) -> None:
+    record = {"event": name, "request_id": request_id_var.get(), **fields}
+    logger.info(json.dumps(record, default=str))
+
+
+async def request_context(request: Request, call_next):
+    incoming = request.headers.get("x-request-id", "")
+    request_id = incoming if VALID_ID.fullmatch(incoming) else uuid.uuid4().hex[:12]
+    token = request_id_var.set(request_id)
+    start = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        response.headers["x-request-id"] = request_id
+        return response
+    finally:
+        duration_ms = round((time.perf_counter() - start) * 1000, 1)
+        log_event("request", method=request.method, path=request.url.path, status=status, duration_ms=duration_ms)
+        request_id_var.reset(token)`}
+  steps={[
+    { lines: "10", text: "A context variable holds the current request id, so any function can read it without passing it around (it's safe with async code)." },
+    { lines: "12", text: "Incoming request ids are accepted only if they're short and simple, so log injection through the header isn't possible." },
+    { lines: "15-17", text: "Every event is one JSON line: an event name, the request id and any fields." },
+    { lines: "20-23", text: "Reuse a valid caller-supplied id (useful across services), or generate one, and set it for this request." },
+    { lines: "26-30", text: "Run the request, record the status and return the id in a response header." },
+    { lines: "31-34", text: "Always (even on exceptions) log method, path, status and duration, then restore the context." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/main.py (additions)"
+  code={String.raw`import logging
+
+from app.telemetry import log_event, request_context
+
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+app.middleware("http")(request_context)
+
+# inside ask(), after the answer is ready:
+log_event(
+    "answer",
+    prompt_version=PROMPT_VERSION,
+    model=settings.llm_model,
+    confidence=answer.confidence,
+    citations=len(answer.citations),
+    pii_redacted=bool(pii),
+)`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/telemetry.py`, register the middleware and log an `answer` event in `/ask`.
+2. Make a few requests and read the JSON lines. Find all events for one request by its id.
+3. Send a request with the header `x-request-id: abc-123` and confirm it's reused; send one with spaces and newlines in it and confirm it's replaced.
+4. Write down five questions about production behaviour you want to answer from these logs (for example, "what share of answers have low confidence?").
+5. Commit: `git commit -m "Request ids and structured events"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Free-text log messages.", fix: "Emit structured JSON events with consistent field names." },
+    { mistake: "No way to connect events from one request.", fix: "Attach a request id to every event and return it to clients." },
+    { mistake: "Logging full questions and answers by default.", fix: "Log ids, scores and counts; log text only deliberately, redacted and access-controlled." },
+    { mistake: "Trusting incoming header values in logs.", fix: "Validate ids before using them." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What ties all events of one request together?", options: ["The timestamp", "A request id", "The model name", "The IP address"], answer: 1, explain: "A shared id lets you reconstruct a request's story." },
+    { q: "Why prefer JSON log lines?", options: ["They're shorter", "They can be searched and aggregated by field", "Python requires it", "They're encrypted"], answer: 1, explain: "Structure turns logs into queryable data." },
+    { q: "Which is an AI-specific signal worth recording?", options: ["CPU model", "Prompt version and retrieval scores", "Font size", "Office location"], answer: 1, explain: "They explain why the model behaved as it did." }
+  ]}
+/>
+
+<Integration>
+
+Every request now has an id, a duration and structured events. Next you'll see **inside** each request: spans for every pipeline step, with timing and token usage.
+
+</Integration>

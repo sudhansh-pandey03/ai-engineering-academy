@@ -1,0 +1,156 @@
+---
+title: "Security"
+description: "Threat-model the assistant: secrets, data, tools and users."
+phase: "phase-07"
+order: 13
+duration: 25
+objectives:
+  - "Threat-model an AI application: assets, attackers, entry points"
+  - "Map each threat to the mitigations already built and the gaps left"
+  - "Write a SECURITY.md with a pre-release security checklist"
+milestone: "Production-ready"
+---
+
+<What>
+
+You will write `SECURITY.md`, a **threat model** for the Knowledge Assistant. It lists what's worth protecting, who might attack it and how, which mitigations exist (with the file that implements each), what's still missing, and a checklist to run before every release.
+
+</What>
+
+<Why>
+
+You've built security features one lesson at a time: secrets in settings, upload validation, untrusted-content labels, least-privilege tools, approvals, rate limits, output checks. A threat model connects them into one picture, reveals gaps (what about authentication? data retention?), and tells reviewers, teammates and interviewers that security was designed, not bolted on.
+
+</Why>
+
+<Analogy title="A building's security survey">
+
+Before opening an office, a security consultant walks the building: what's valuable (servers, records), who might want it, every door and window, which have locks and alarms, and which still need them. The written survey guides spending and is updated whenever the building changes.
+
+</Analogy>
+
+<Technical>
+
+A simple, effective structure:
+
+- **Assets**: company documents, API keys, user questions and memory, the budget, the system's integrity (it shouldn't take unapproved actions).
+- **Entry points**: questions, uploaded files, retrieved document text, tool results, HTTP headers, dependencies.
+- **Threats** (with the AI-specific ones in mind):
+  - Prompt injection, direct and indirect.
+  - Data leakage across users or documents.
+  - Secret exposure in code, logs or outputs.
+  - Malicious files.
+  - Excessive agency (tools doing more than intended).
+  - Denial of service and cost abuse.
+  - Supply-chain risks in packages and models.
+- **For each threat**: likelihood, impact, existing mitigations, remaining gaps.
+- **Honesty about gaps**: an unauthenticated demo is fine *if documented*; a production deployment needs authentication and per-user document access.
+- **Process**: dependency updates, secret scanning, a way to report vulnerabilities, and the checklist run before each release.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Security spans every component. `SECURITY.md` maps each threat to the module that mitigates it, completing Phase 7.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  lang="markdown"
+  filename="knowledge-assistant/SECURITY.md"
+  code={String.raw`# Security
+
+## Assets
+Company documents · API credentials · user questions and session memory ·
+spend budget · integrity of actions (tickets)
+
+## Threats and mitigations
+
+### Prompt injection (direct and indirect)
+- Untrusted content is wrapped and labelled (app/prompts.py: wrap_untrusted)
+- Heuristic detection; suspicious chunks dropped and logged (app/guardrails.py)
+- /ask has no tools; agent tools are allow-listed per endpoint (ENDPOINT_TOOLS)
+- State-changing tools require human approval (app/approval.py)
+- Gap: heuristics can be bypassed; rely on least privilege, not detection
+
+### Secret exposure
+- Keys only in environment / .env, never in code (app/config.py, .gitignore)
+- Output check blocks secret-like strings (app/guardrails.py: no_secrets)
+- Logs never include request bodies by default (app/telemetry.py)
+
+### Malicious or malformed uploads
+- Extension, size and signature checks (app/ingest.py, looks_like_pdf)
+- Parsing errors handled; uploads processed in worker threads
+
+### Data leakage between users
+- Gap: no authentication yet. Before production: add auth and filter retrieval
+  by the user's permitted documents (metadata filters in app/vector_store.py)
+
+### Cost abuse and denial of service
+- Per-client token-bucket limits (app/rate_limit.py); weighted agent cost
+- Step and token budgets for agents (app/agent.py: RunState)
+- Daily spend tracking and alerts (app/costs.py)
+
+## Release checklist
+- [ ] No secrets in the repository (run a secret scanner)
+- [ ] Dependencies updated; known vulnerabilities checked (pip-audit)
+- [ ] Evaluation suite passes, including adversarial cases
+- [ ] Guardrail and approval tests pass
+- [ ] Rate limits and budgets configured for this environment
+
+## Reporting a vulnerability
+Email the maintainer (see README). Please don't open public issues for security reports.`}
+  steps={[
+    { lines: "3-5", text: "Assets first: you can't decide what to defend without knowing what matters." },
+    { lines: "9-14", text: "Injection: five layers, each pointing at the file that implements it, plus an honest note about the limits of detection." },
+    { lines: "16-19", text: "Secrets: where they live, how outputs are checked, and what logs avoid." },
+    { lines: "21-23", text: "Uploads: validation by extension, size and actual content." },
+    { lines: "25-27", text: "The biggest documented gap: without authentication, everyone sees everything. The fix is named: auth plus metadata-filtered retrieval." },
+    { lines: "29-32", text: "Cost and availability attacks are mitigated at three levels: requests, agent runs and daily spend." },
+    { lines: "34-39", text: "A short checklist to run before every release." },
+    { lines: "41-42", text: "A clear reporting channel." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Write `SECURITY.md` for your repository, adjusting file references to match your code.
+2. For each threat, try one attack yourself: an injected document, a renamed executable, a rate-limit burst, a request for the system prompt. Record the outcome.
+3. Install `pip-audit` in your virtual environment (`pip install pip-audit`), run it, and fix or document any findings.
+4. Add one gap you discovered to the file, with a planned fix.
+5. Commit and push. Phase 7 is complete.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Treating security as a feature added at the end.", fix: "Threat-model early and update the model as the system changes." },
+    { mistake: "Hiding known gaps.", fix: "Document them with a plan; undocumented gaps are the dangerous ones." },
+    { mistake: "Relying on the model to enforce access control.", fix: "Enforce it in code, in retrieval filters and tool permissions." },
+    { mistake: "No process for dependencies and reports.", fix: "Audit dependencies regularly and publish a reporting channel." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What's the first step of a threat model?", options: ["Buy a firewall", "Identify the assets worth protecting", "Write tests", "Choose a model"], answer: 1, explain: "Threats only make sense relative to what you protect." },
+    { q: "What is 'excessive agency'?", options: ["A slow agent", "Tools or permissions that let the AI do more than intended", "Too many prompts", "High effort settings"], answer: 1, explain: "Capabilities beyond need increase the impact of any manipulation." },
+    { q: "Where must per-user document access be enforced?", options: ["In the system prompt", "In code: authentication plus retrieval filters", "In the frontend only", "By the model"], answer: 1, explain: "Access control belongs in deterministic code paths." }
+  ]}
+/>
+
+<Integration>
+
+**Milestone reached: Production-ready.** Guardrails, validation, layered injection defenses, an evaluation suite with a golden dataset, structured tracing, rate limits, caching, cost and latency controls, and a documented threat model now protect every request. In Phase 8 you'll package, test, deploy and document the assistant as a live product.
+
+</Integration>

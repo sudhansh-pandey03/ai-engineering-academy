@@ -1,0 +1,134 @@
+---
+title: "Context Windows"
+description: "The model's working memory, and how to stay inside it."
+phase: "phase-02"
+order: 5
+duration: 20
+objectives:
+  - "Define the context window and what counts against it"
+  - "Explain why bigger context isn't automatically better"
+  - "Implement history trimming that keeps a conversation inside a token budget"
+milestone: "First AI response"
+---
+
+<What>
+
+You will learn what a **context window** is (the maximum number of tokens a model can consider in one request, input plus output) and write `trim_history()`, which keeps a growing conversation inside a budget.
+
+</What>
+
+<Why>
+
+LLMs are stateless: to hold a conversation, you resend the history with each request. Conversations grow, documents are long, and retrieved context adds up. Exceed the window and the request fails. Approach it and every request becomes slower and more expensive. Budgeting context is one of the core, everyday skills of AI engineering.
+
+</Why>
+
+<Analogy title="A desk, not a filing cabinet">
+
+The context window is the model's desk. Whatever is on the desk, it can read and use. Nothing else exists for it. A bigger desk helps, but piling every document you own on it makes the important page harder to find and takes longer to read. Good engineers put the *right* papers on the desk, not *all* of them.
+
+</Analogy>
+
+<Technical>
+
+- The context window counts **everything in a request**: system prompt, tool definitions, all messages (history and retrieved context) **and** the generated output.
+- Current Claude models offer context windows of up to around a million tokens, but limits differ by model. Look them up rather than hard-coding assumptions.
+- **Bigger isn't free**: input tokens are billed on every request, long prompts increase time to first token, and relevant details buried in huge contexts can be used less reliably.
+- **Strategies**: trim old turns (sliding window), summarise old turns, and retrieve only relevant knowledge (RAG, Phase 5) instead of pasting whole documents.
+- Reserve room for the answer: input budget = window − max output tokens − safety margin.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+`trim_history()` lives in `app/tokens.py` in the **LLM Client**. In Phase 6, agent memory will reuse it to keep long agent runs bounded.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/tokens.py (addition)"
+  code={String.raw`def message_tokens(message: dict) -> int:
+    content = message["content"]
+    if isinstance(content, str):
+        return estimate_tokens(content) + 4
+    text = " ".join(block.get("text", "") for block in content)
+    return estimate_tokens(text) + 4
+
+
+def trim_history(messages: list[dict], budget: int) -> list[dict]:
+    """Keep the most recent messages that fit within budget tokens.
+
+    Always keeps the latest message, and always starts on a user turn.
+    """
+    kept: list[dict] = []
+    used = 0
+    for message in reversed(messages):
+        cost = message_tokens(message)
+        if kept and used + cost > budget:
+            break
+        kept.append(message)
+        used += cost
+    kept.reverse()
+    while kept and kept[0]["role"] != "user":
+        kept.pop(0)
+    return kept`}
+  steps={[
+    { lines: "1-6", text: "Estimate one message's tokens. Content can be a plain string or a list of content blocks; the +4 approximates per-message formatting overhead." },
+    { lines: "9-13", text: "The contract, written in the docstring: newest messages win, the latest message is never dropped, and the result begins with a user turn." },
+    { lines: "16-21", text: "Walk backwards from the newest message, adding messages until the next one would exceed the budget." },
+    { lines: "22", text: "Restore chronological order, since we collected newest-first." },
+    { lines: "23-24", text: "The Messages API expects conversations to start with a user turn, so drop any leading assistant message left by the cut." }
+  ]}
+/>
+
+<Code
+  filename="Try it"
+  code={String.raw`history = [
+    {"role": "user", "content": "What is our refund policy?"},
+    {"role": "assistant", "content": "Refunds are available within 30 days. " * 20},
+    {"role": "user", "content": "And for digital products?"},
+]
+print(len(trim_history(history, budget=60)))  # 1: only the latest question fits`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add `message_tokens()` and `trim_history()` to `app/tokens.py`.
+2. Run the example, then raise the budget until all three messages are kept.
+3. Write a short test in `tests/test_tokens.py`: the latest message is always kept, and the result never starts with an assistant turn.
+4. Bonus: design (in comments) a variant that keeps the very first user message as well, because it often states the user's goal.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Budgeting only the input and forgetting the answer.", fix: "The output shares the window; subtract max output tokens from your input budget." },
+    { mistake: "Pasting entire documents because the window is large.", fix: "Retrieve only relevant passages; it's cheaper, faster and often more accurate." },
+    { mistake: "Trimming from the end instead of the start.", fix: "Drop the oldest turns; the latest question is the one that must be answered." },
+    { mistake: "Leaving the trimmed history starting with an assistant message.", fix: "Ensure the first message is a user turn." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What counts against the context window?", options: ["Only the user's latest message", "System prompt, tools, all messages and the generated output", "Only retrieved documents", "Only the output"], answer: 1, explain: "Everything the model reads plus everything it writes in that request." },
+    { q: "Why not always fill a huge context window?", options: ["It is impossible", "It increases cost and latency, and buried details may be used less reliably", "Models refuse long prompts", "Tokens are free"], answer: 1, explain: "Large contexts are billed every request and slow down responses; relevance beats volume." },
+    { q: "When trimming history, which messages should go first?", options: ["The newest", "The oldest", "Random ones", "Only user messages"], answer: 1, explain: "Keep recent context; the most recent question must always be kept." }
+  ]}
+/>
+
+<Integration>
+
+`trim_history()` now protects your assistant from runaway conversations. With token budgeting in place, you're ready to look at what happens when a request actually reaches the model: **inference**.
+
+</Integration>

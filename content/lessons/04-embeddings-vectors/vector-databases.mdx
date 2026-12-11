@@ -1,0 +1,158 @@
+---
+title: "Vector Databases"
+description: "Store vectors with their text and metadata, and query them."
+phase: "phase-04"
+order: 7
+duration: 25
+objectives:
+  - "Explain what a vector database adds over a list of vectors"
+  - "Store chunks with ids, text, embeddings and metadata in Chroma"
+  - "Query the nearest chunks for a question"
+milestone: "Searchable knowledge"
+---
+
+<What>
+
+You will create `app/vector_store.py`, a small `VectorStore` class around a persistent **Chroma** collection, and index your first documents so they survive restarts and can be searched by meaning.
+
+</What>
+
+<Why>
+
+Your `top_k()` function works, but its vectors disappear when the process stops, it can't filter, and it slows down as data grows. A vector database persists vectors with their text and metadata, updates them safely and searches them fast. Wrapping it in your own class keeps the rest of the code independent of the specific database.
+
+</Why>
+
+<Analogy title="A library catalogue">
+
+A pile of index cards (your Python list) works for a shelf of books. A library needs a catalogue: every card has a unique id, the summary, the shelf location and tags, and the catalogue can find the closest matches quickly and survives the night. A vector database is that catalogue for embeddings.
+
+</Analogy>
+
+<Technical>
+
+- A **vector database** stores records of `id`, `embedding`, `document` (text) and `metadata`, and answers nearest-neighbour queries.
+- **Chroma** is an open-source vector database that runs inside your Python process and persists to a local folder, with no server to operate. Hosted and server options (pgvector in Postgres, Qdrant, Weaviate, Pinecone and others) follow the same concepts.
+- **Upsert** (insert or update by id) makes indexing **idempotent**: re-running ingestion replaces chunks instead of duplicating them.
+- Queries return the nearest records with a **distance** (smaller is closer). You'll convert it to a similarity score in the next lesson.
+- Store **why** a vector exists: source file, document id, page and chunk position in metadata. Citations depend on it.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+A new component: the **Vector Store**. The Embedder feeds it, and the Retriever (Phase 5) queries it.
+
+</Architecture>
+
+<CodeSection>
+
+Install and pin it: `pip install chromadb==0.5.23`. Add `chroma_path: str = "data/chroma"` to `Settings`, and `data/` to `.gitignore`.
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/vector_store.py"
+  code={String.raw`import chromadb
+
+from app.config import settings
+
+
+class VectorStore:
+    def __init__(self, path: str | None = None, name: str = "chunks") -> None:
+        self.client = chromadb.PersistentClient(path=path or settings.chroma_path)
+        self.collection = self.client.get_or_create_collection(
+            name=name,
+            metadata={"embedding_model": settings.embedding_model},
+        )
+
+    def upsert(self, ids: list[str], texts: list[str], embeddings: list[list[float]], metadatas: list[dict]) -> None:
+        self.collection.upsert(ids=ids, documents=texts, embeddings=embeddings, metadatas=metadatas)
+
+    def search(self, query_embedding: list[float], k: int = 5) -> list[dict]:
+        result = self.collection.query(
+            query_embeddings=[query_embedding],
+            n_results=k,
+            include=["documents", "metadatas", "distances"],
+        )
+        return [
+            {"id": id_, "text": text, "metadata": meta, "distance": dist}
+            for id_, text, meta, dist in zip(
+                result["ids"][0], result["documents"][0], result["metadatas"][0], result["distances"][0]
+            )
+        ]
+
+    def count(self) -> int:
+        return self.collection.count()`}
+  steps={[
+    { lines: "7-8", text: "PersistentClient stores everything in a folder (data/chroma by default), so the index survives restarts. Tests can pass a temporary path." },
+    { lines: "9-12", text: "get_or_create_collection is safe to call on every start. The embedding model name is recorded in the collection's metadata." },
+    { lines: "14-15", text: "Upsert by id: running ingestion twice updates records instead of duplicating them." },
+    { lines: "17-22", text: "Query with one embedding, asking for the k nearest records with text, metadata and distance." },
+    { lines: "23-28", text: "Chroma returns one list per query (we sent one), so take index 0 of each and zip them into plain dicts the rest of the app understands." },
+    { lines: "30-31", text: "A count, useful for health checks and tests." }
+  ]}
+/>
+
+Index the Phase 1 documents and search them:
+
+<Code
+  filename="knowledge-assistant/scripts/index_notes.py"
+  code={String.raw`from app.chunking import chunk_text
+from app.embeddings import embed_query, embed_texts
+from app.models import documents
+from app.vector_store import VectorStore
+
+store = VectorStore()
+for doc in documents:
+    chunks = chunk_text(doc["text"])
+    store.upsert(
+        ids=[f"{doc['id']}:{i}" for i in range(len(chunks))],
+        texts=chunks,
+        embeddings=embed_texts(chunks),
+        metadatas=[{"document_id": doc["id"], "title": doc["title"], "chunk": i} for i in range(len(chunks))],
+    )
+
+print(store.count(), "chunks indexed")
+for hit in store.search(embed_query("How many holidays do new starters get?"), k=2):
+    print(round(hit["distance"], 3), hit["metadata"]["title"], "|", hit["text"])`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Install and pin Chroma, add `chroma_path` to `Settings` and `data/` to `.gitignore`.
+2. Create `app/vector_store.py` and `scripts/index_notes.py`, and run it with `python -m scripts.index_notes`.
+3. Run the script twice. The count stays the same, thanks to upsert.
+4. Add a few longer documents to `app/models.py` and search them with different phrasings.
+5. Commit: `git commit -m "Add Chroma vector store"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Using add() with random ids, so re-indexing duplicates chunks.", fix: "Use deterministic ids and upsert." },
+    { mistake: "Storing vectors without their source metadata.", fix: "Keep document id, title and position; citations need them." },
+    { mistake: "Committing the database folder to Git.", fix: "Treat it as generated data: ignore it and rebuild it from documents." },
+    { mistake: "Spreading database calls throughout the code.", fix: "Wrap the database in one class so it can be swapped or mocked." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What does upsert do?", options: ["Always inserts a new record", "Inserts or updates by id, making re-indexing idempotent", "Deletes old records", "Searches the collection"], answer: 1, explain: "Same id → update; new id → insert." },
+    { q: "Which value from a Chroma query means 'closer'?", options: ["A larger distance", "A smaller distance", "A larger id", "Metadata"], answer: 1, explain: "Distances shrink as vectors get closer." },
+    { q: "Why store document_id and chunk position in metadata?", options: ["Chroma requires it", "To trace results back to sources for filtering and citations", "To speed up embedding", "To reduce storage"], answer: 1, explain: "Metadata links each vector back to where it came from." }
+  ]}
+/>
+
+<Integration>
+
+The **Vector Store** persists chunks with embeddings and metadata, and answers nearest-neighbour queries. Next you'll make sure its notion of "nearest" matches yours: **similarity metrics**.
+
+</Integration>

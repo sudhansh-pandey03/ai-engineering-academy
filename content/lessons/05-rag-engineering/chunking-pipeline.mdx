@@ -1,0 +1,148 @@
+---
+title: "Chunking Pipeline"
+description: "Turn parsed pages into chunks that remember where they came from."
+phase: "phase-05"
+order: 5
+duration: 20
+objectives:
+  - "Chunk documents page by page to preserve source locations"
+  - "Attach complete, consistent metadata to every chunk"
+  - "Generate deterministic chunk ids"
+milestone: "Document Q&A"
+---
+
+<What>
+
+You will add a `Chunk` type and `build_chunks()` to `app/ingest.py`, turning cleaned pages into chunks that carry document id, filename, page number and position, with ids that are the same every time the same file is ingested.
+
+</What>
+
+<Why>
+
+A chunk without provenance is a quote without a source: you can't cite it, filter by it, or delete it when the document is removed. Getting metadata right at this step is what makes citations, per-document questions and clean re-ingestion possible later.
+
+</Why>
+
+<Analogy title="Labelled specimen jars">
+
+A lab doesn't just keep samples; every jar is labelled with where, when and from whom the sample came. A sample without a label is useless for research, however interesting it looks. Chunks are your specimens; metadata is the label.
+
+</Analogy>
+
+<Technical>
+
+- **Page-level chunking**: chunk each page separately, so every chunk belongs to exactly one page. (Text that spans a page break is split; overlap within pages and good retrieval make this rarely matter.)
+- **Metadata per chunk**: `document_id`, `filename`, `page`, `chunk` (position on the page). Keep values flat and simple.
+- **Deterministic ids** such as `{document_id}:p{page}:c{index}`: re-ingesting the same file produces the same ids, so upserts replace rather than duplicate.
+- **Skip empty chunks** from blank pages.
+- Chunk settings come from configuration (`chunk_max_chars`, `chunk_overlap`) so they can be tuned with evaluations.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+**Ingestion** now outputs `Chunk` objects: text plus provenance, ready for embedding.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/ingest.py (addition)"
+  code={String.raw`from app.config import settings
+from app.parsers import Page
+
+
+@dataclass
+class Chunk:
+    id: str
+    text: str
+    metadata: dict
+
+
+def build_chunks(document_id: str, filename: str, pages: list[Page]) -> list[Chunk]:
+    chunks: list[Chunk] = []
+    for page in pages:
+        pieces = chunk_text(page.text, settings.chunk_max_chars, settings.chunk_overlap)
+        for index, text in enumerate(pieces):
+            if not text.strip():
+                continue
+            chunks.append(
+                Chunk(
+                    id=f"{document_id}:p{page.number}:c{index}",
+                    text=text,
+                    metadata={
+                        "document_id": document_id,
+                        "filename": filename,
+                        "page": page.number,
+                        "chunk": index,
+                    },
+                )
+            )
+    return chunks`}
+  steps={[
+    { lines: "5-9", text: "A Chunk bundles its id, text and metadata, so they can't get out of step the way three parallel lists can." },
+    { lines: "12-15", text: "Each page is chunked on its own with the configured size and overlap, so no chunk crosses a page boundary." },
+    { lines: "16-18", text: "Skip empty pieces, for example from blank pages." },
+    { lines: "19-29", text: "A deterministic id built from document, page and position, plus flat metadata. Everything citations and filters need is here." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/ingest.py (ingest_document, updated)"
+  code={String.raw`def ingest_document(filename: str, data: bytes, store: VectorStore) -> IngestResult:
+    validate_upload(filename, data)
+    document_id = document_id_for(data)
+    pages = remove_repeated_lines(parse_document(filename, data))
+    pages = [Page(p.number, clean_text(p.text)) for p in pages]
+    chunks = build_chunks(document_id, filename, pages)
+    if not chunks:
+        raise IngestError("No usable text was found in this document.")
+    store.upsert(
+        ids=[c.id for c in chunks],
+        texts=[c.text for c in chunks],
+        embeddings=embed_texts([c.text for c in chunks]),
+        metadatas=[c.metadata for c in chunks],
+    )
+    return IngestResult(document_id=document_id, filename=filename, chunks=len(chunks))`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add `Chunk` and `build_chunks()`, and update `ingest_document()`.
+2. Upload a multi-page PDF, then `/search` for something on a later page and check that the `page` metadata is correct.
+3. Test `build_chunks()`: ids are unique, every chunk has all four metadata keys, and running it twice gives identical ids.
+4. Commit: `git commit -m "Page-aware chunks with metadata"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Chunking the whole document as one string.", fix: "Chunk per page to keep page numbers accurate." },
+    { mistake: "Ids based on random values or timestamps.", fix: "Derive ids from document, page and position." },
+    { mistake: "Inconsistent metadata keys between code paths.", fix: "Build metadata in one function." },
+    { mistake: "Indexing empty chunks.", fix: "Skip blank text; it adds noise and matches nothing usefully." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why chunk page by page?", options: ["It's faster", "So every chunk maps to exactly one page for precise citations", "Chroma requires it", "To avoid overlap"], answer: 1, explain: "Page-level chunks carry an unambiguous page number." },
+    { q: "Which id is deterministic?", options: ["uuid4()", "f\"{document_id}:p{page}:c{index}\"", "The current timestamp", "A random number"], answer: 1, explain: "It's built only from stable properties of the chunk." },
+    { q: "Why bundle id, text and metadata in a Chunk dataclass?", options: ["Required by Python", "So they can't get out of sync like parallel lists", "To save memory", "For JSON output"], answer: 1, explain: "One object per chunk keeps related data together." }
+  ]}
+/>
+
+<Integration>
+
+Every chunk now knows its document, file and page. Next you'll make embedding and storage robust: **batches**, and clean replacement of old versions.
+
+</Integration>

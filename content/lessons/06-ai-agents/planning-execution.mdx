@@ -1,0 +1,146 @@
+---
+title: "Planning and Execution"
+description: "Separate deciding what to do from doing it."
+phase: "phase-06"
+order: 6
+duration: 25
+objectives:
+  - "Explain the plan-then-execute pattern and its benefits"
+  - "Generate a validated, structured plan before execution"
+  - "Show plans to users and execute only approved plans"
+milestone: "Controlled agent"
+---
+
+<What>
+
+You will create `app/planner.py` with `make_plan()`: the model first writes a short, structured plan (steps and the tool each uses), your code validates it, and only then does the agent execute it.
+
+</What>
+
+<Why>
+
+An agent that improvises every step is hard to predict and hard to review. A plan is a checkpoint: you can validate it (are the tools allowed? is it a reasonable length?), show it to the user ("here's what I'm going to do"), and compare what happened with what was planned. Planning also tends to improve results on multi-part tasks.
+
+</Why>
+
+<Analogy title="Planning a renovation">
+
+A good builder doesn't start knocking down walls on day one. They write a plan (strip the kitchen, rewire, fit new units), the homeowner approves it, and then the work begins. If something unexpected comes up, they can explain how it changes the plan.
+
+</Analogy>
+
+<Technical>
+
+- **Plan-then-execute**: one model call produces a plan as **structured output** (a list of steps); a separate execution phase carries it out.
+- **Validate the plan in code**: a step count within limits, and tools from the allow-list. A `Literal` type does the second check for you.
+- **Show the plan** to the user, or log it, before executing: a natural place for approval of expensive tasks.
+- **Execution**: pass the approved plan to the agent loop as guidance. The agent may adapt if a step fails, but the plan anchors it.
+- **Re-planning**: if execution goes badly off course, it's often better to stop and re-plan than to improvise endlessly.
+- Planning adds a model call, so use it for genuinely multi-step tasks, not simple questions.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Agent Loop** gains a planning stage: plan → (optionally approve) → execute.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/planner.py"
+  code={String.raw`from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.llm import ChatModel
+
+PLANNER_PROMPT = """
+You plan research tasks over a company's document collection. Break the task
+into 1 to 5 concrete steps. For each step, say what it should find out and which
+tool it needs: search_documents, summarize_document, or none (for reasoning or
+writing steps). Don't answer the task yourself.
+"""
+
+
+class PlanStep(BaseModel):
+    goal: str = Field(description="What this step should find out or produce.")
+    tool: Literal["search_documents", "summarize_document", "none"]
+
+
+class Plan(BaseModel):
+    steps: list[PlanStep] = Field(description="1 to 5 steps, in order.")
+
+
+class PlanError(ValueError):
+    pass
+
+
+async def make_plan(llm: ChatModel, task: str, max_steps: int = 5) -> Plan:
+    plan = await llm.ask_structured(PLANNER_PROMPT, [{"role": "user", "content": f"<task>{task}</task>"}], Plan)
+    if not 1 <= len(plan.steps) <= max_steps:
+        raise PlanError(f"The plan has {len(plan.steps)} steps; expected 1 to {max_steps}.")
+    return plan
+
+
+def plan_instructions(plan: Plan) -> str:
+    lines = [f"{i}. {step.goal} (tool: {step.tool})" for i, step in enumerate(plan.steps, start=1)]
+    return "Follow this approved plan, adapting only if a step fails:\n" + "\n".join(lines)`}
+  steps={[
+    { lines: "7-12", text: "A dedicated planning prompt: break the task down, name the tool per step, and explicitly don't answer yet." },
+    { lines: "15-17", text: "Each step has a goal and a tool. The Literal type means a plan can only reference tools that exist." },
+    { lines: "20-21", text: "The plan is a list of steps, generated with structured outputs." },
+    { lines: "28-32", text: "Ask for a plan, then validate what structure alone can't guarantee: the number of steps." },
+    { lines: "35-37", text: "Turn the approved plan into numbered instructions for the execution phase." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/main.py (agent_run, updated)"
+  code={String.raw`plan = await make_plan(get_llm(), body.task)
+logger.info("agent plan: %s", plan.model_dump_json())
+task = f"{body.task}\n\n{plan_instructions(plan)}"
+result = await run_agent(anthropic.AsyncAnthropic(), task, registry)
+return {"plan": plan.model_dump(), "answer": result.answer, "steps": result.steps, "stopped_because": result.stopped_because}`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/planner.py` and update `POST /agent/runs` to plan first and return the plan with the answer. Remember `ask_structured()` now takes the schema as its third argument.
+2. Run "Find our leave and remote-work policies and list anything that affects part-time staff." Compare the plan with the tools actually called.
+3. Add a `GET /agent/plan` dry-run endpoint that returns only the plan, so users can review it before running.
+4. Unit-test `make_plan()` with a `FakeLLM` that returns 7 steps: it must raise `PlanError`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Free-text plans parsed with regular expressions.", fix: "Generate plans as structured output." },
+    { mistake: "Plans that reference tools the agent doesn't have.", fix: "Constrain tool names with an enum and validate." },
+    { mistake: "Planning for trivial requests.", fix: "Plan only genuinely multi-step tasks; it costs an extra call." },
+    { mistake: "Never comparing plan and execution.", fix: "Log both; differences reveal agent problems." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What's the main benefit of plan-then-execute?", options: ["Fewer tokens", "A reviewable, validatable checkpoint before actions happen", "No need for tools", "Faster answers"], answer: 1, explain: "Plans can be checked, shown and compared with execution." },
+    { q: "How does the Literal type help?", options: ["It speeds up planning", "Plans can only name tools that exist", "It shortens steps", "It removes validation"], answer: 1, explain: "Invalid tool names fail validation." },
+    { q: "When is planning not worth it?", options: ["Multi-part research", "A simple single-lookup question", "Comparing several documents", "Drafting a report from many sources"], answer: 1, explain: "Simple tasks don't justify the extra call." }
+  ]}
+/>
+
+<Integration>
+
+Agent runs now start with a validated, logged plan. For tasks you can fully specify in advance, though, you don't need the model to plan at all. Next: **workflow orchestration**.
+
+</Integration>

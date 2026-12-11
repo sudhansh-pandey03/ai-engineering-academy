@@ -1,0 +1,136 @@
+---
+title: "Embedding Pipeline"
+description: "Embed chunks in batches and store them idempotently."
+phase: "phase-05"
+order: 6
+duration: 20
+objectives:
+  - "Embed and store chunks in bounded batches"
+  - "Replace a document's old chunks cleanly on re-ingestion"
+  - "Support deleting a document and all its chunks"
+milestone: "Document Q&A"
+---
+
+<What>
+
+You will finish the ingestion pipeline with `embed_and_store()`, which embeds and upserts chunks in batches, and add `delete_document()` to the vector store, so re-ingesting or removing a document leaves no stale chunks behind.
+
+</What>
+
+<Why>
+
+A 300-page manual can produce thousands of chunks. Embedding them in one call can exhaust memory, and a failure halfway leaves you guessing what was stored. And when a document changes, its old chunks must disappear, otherwise the assistant may quote last year's policy next to this year's. These are the details that separate a demo from a system people trust.
+
+</Why>
+
+<Analogy title="Replacing a library's edition">
+
+When a library receives the new edition of a book, it doesn't shelve it next to the old one. It removes every copy of the old edition first. And it processes a big delivery box by box, so a problem with box 7 doesn't mean unpacking everything again.
+
+</Analogy>
+
+<Technical>
+
+- **Batching**: process chunks in groups (for example 64). Memory stays bounded, and progress can be logged per batch.
+- **Idempotency**: deterministic ids plus upsert mean re-running ingestion is safe.
+- **Stale chunks**: if a new version of a document has fewer pages, upsert alone leaves the old extra chunks behind. Delete a document's chunks by `document_id` before storing the new ones.
+- **Versions and ids**: content-hash ids identify identical files. A *changed* file gets a new hash. To replace "the same document", you'd key on filename or a user-supplied id; the delete-then-insert pattern is the same.
+- **Deleting**: users must be able to remove documents, and their knowledge must leave the index with them. This also supports data-protection requests.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Ingestion** pipeline is complete: validate → parse → clean → chunk → embed in batches → store.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/vector_store.py (addition)"
+  code={String.raw`    def delete_document(self, document_id: str) -> None:
+        self.collection.delete(where={"document_id": document_id})`}
+  steps={[
+    { lines: "1-2", text: "Delete every chunk whose metadata says it belongs to this document. This is why document_id is on every chunk." }
+  ]}
+/>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/ingest.py (addition)"
+  code={String.raw`import logging
+
+logger = logging.getLogger(__name__)
+
+BATCH_SIZE = 64
+
+
+def embed_and_store(document_id: str, chunks: list[Chunk], store: VectorStore) -> None:
+    store.delete_document(document_id)
+    for start in range(0, len(chunks), BATCH_SIZE):
+        batch = chunks[start : start + BATCH_SIZE]
+        store.upsert(
+            ids=[c.id for c in batch],
+            texts=[c.text for c in batch],
+            embeddings=embed_texts([c.text for c in batch]),
+            metadatas=[c.metadata for c in batch],
+        )
+        logger.info("Stored %d/%d chunks for %s", start + len(batch), len(chunks), document_id)`}
+  steps={[
+    { lines: "5", text: "Batch size as a named constant. 64 short chunks embed comfortably on a laptop CPU." },
+    { lines: "9", text: "Remove the document's previous chunks first, so no stale chunks survive a re-ingestion." },
+    { lines: "10-11", text: "Walk through the chunks in slices of BATCH_SIZE." },
+    { lines: "12-17", text: "Embed one batch and upsert it. Memory use stays flat no matter how big the document is." },
+    { lines: "18", text: "Progress logging per batch: invaluable when a large upload is slow or fails part-way." }
+  ]}
+/>
+
+In `ingest_document()`, replace the single `store.upsert(...)` call with `embed_and_store(document_id, chunks, store)`. Then add a delete endpoint:
+
+<Code
+  filename="knowledge-assistant/app/main.py (addition)"
+  code={String.raw`@app.delete("/documents/{document_id}/chunks", status_code=204)
+def delete_document_chunks(document_id: str) -> None:
+    store.delete_document(document_id)`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add `delete_document()`, `embed_and_store()` and the delete endpoint.
+2. Upload a large PDF and watch the batch progress logs.
+3. Delete the document via the API, then confirm `/search` no longer returns its chunks.
+4. Write a test with a temporary `VectorStore(path=tmp_path)`: ingest, delete, and assert `count()` is 0.
+5. Commit: `git commit -m "Batched, idempotent embedding pipeline"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Embedding thousands of chunks in one call.", fix: "Batch to bound memory and get progress feedback." },
+    { mistake: "Relying on upsert alone when documents change.", fix: "Delete the old chunks first; upsert can't remove ids that no longer exist." },
+    { mistake: "No way to delete a document's knowledge.", fix: "Key chunks by document_id and support deletion." },
+    { mistake: "Silent long-running ingestion.", fix: "Log progress per batch." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why delete a document's chunks before storing new ones?", options: ["To save time", "So chunks from an older version that no longer exist don't linger", "Chroma requires it", "To change ids"], answer: 1, explain: "Upsert only touches ids in the new set; removed chunks would remain." },
+    { q: "What does batching mainly protect against?", options: ["Wrong answers", "Unbounded memory use and opaque failures on large documents", "Prompt injection", "Duplicate ids"], answer: 1, explain: "Fixed-size batches keep resource use flat and progress visible." },
+    { q: "Which metadata field makes deleting a document possible?", options: ["page", "chunk", "document_id", "score"], answer: 2, explain: "Deletion filters chunks by their document_id." }
+  ]}
+/>
+
+<Integration>
+
+Ingestion is production-shaped: validated, parsed, cleaned, chunked with provenance, embedded in batches and replaceable. Now switch to the query side: **retrieval**.
+
+</Integration>

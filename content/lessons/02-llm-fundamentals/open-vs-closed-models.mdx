@@ -1,0 +1,122 @@
+---
+title: "Open-source vs Closed-source Models"
+description: "Trade-offs between hosted APIs and self-hosted open-weight models."
+phase: "phase-02"
+order: 8
+duration: 20
+objectives:
+  - "Compare hosted API models with self-hosted open-weight models"
+  - "Choose a model using capability, cost, privacy and operations criteria"
+  - "Define a provider-agnostic interface and a fake model for tests"
+milestone: "First AI response"
+---
+
+<What>
+
+You will compare **hosted (closed-weight) models** offered through APIs with **open-weight models** you can download and run yourself. Then you'll put a small interface between your app and any model, which also gives you a fake model for tests.
+
+</What>
+
+<Why>
+
+Model choice affects quality, cost, privacy, latency and how much infrastructure you operate. It's also a choice that changes over time as new models appear. Teams that weld their code to one provider's SDK find switching painful. Teams that code against an interface can test cheaply and swap models in an afternoon.
+
+</Why>
+
+<Analogy title="Renting vs owning a car">
+
+A hosted model is a rental: always the latest model, maintained for you, paid per trip, but you follow the rental company's rules. An open-weight model is a car you own: total control and no per-trip fee, but you handle the garage, fuel, insurance and repairs (GPUs, scaling, updates, security), and it may not be the fastest car on the road.
+
+</Analogy>
+
+<Technical>
+
+- **Capability**: hosted APIs usually offer the strongest frontier models; open-weight models are strong and improving, but typically behind the frontier.
+- **Cost model**: hosted is pay-per-token; self-hosted means paying for GPUs whether they're busy or idle.
+- **Operations**: hosted needs none (you call an endpoint); self-hosted means you run serving, scaling and upgrades.
+- **Data control**: hosted is governed by provider terms and settings; self-hosted data never leaves your infrastructure.
+- **Customisation**: hosted gives prompting, tools and provider features; open weights allow full fine-tuning and inspection.
+
+- "Open" varies: **open weights** (downloadable parameters) isn't the same as open training data or a permissive licence. Read the licence.
+- Many teams mix both: a hosted frontier model for reasoning, small local models for embeddings or classification. You'll do exactly that in Phase 4, with a local embedding model.
+- Decide with **your own evaluation** on your tasks (Phase 7), not leaderboards alone.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **LLM Client** gets a seam: an interface that any model implementation can satisfy, including a fake one for tests and offline development.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/llm.py (addition)"
+  code={String.raw`from typing import Protocol
+
+
+class ChatModel(Protocol):
+    async def complete(self, system: str, messages: list[dict]) -> LLMResult: ...
+
+
+class FakeLLM:
+    """Deterministic stand-in for tests and offline development."""
+
+    def __init__(self, reply: str = "This is a fake answer.") -> None:
+        self.reply = reply
+        self.calls: list[list[dict]] = []
+
+    async def complete(self, system: str, messages: list[dict]) -> LLMResult:
+        self.calls.append(messages)
+        return LLMResult(text=self.reply, stop_reason="end_turn", input_tokens=0, output_tokens=0)
+
+
+def get_llm() -> ChatModel:
+    return LLMClient()`}
+  steps={[
+    { lines: "4-5", text: "A Protocol describes the shape your app needs: an async complete() returning an LLMResult. Any class with that method qualifies, with no inheritance needed." },
+    { lines: "8-13", text: "FakeLLM returns a fixed reply and records what it received, so tests can assert on the messages your code built." },
+    { lines: "15-17", text: "Same signature as LLMClient.complete(), so it satisfies ChatModel. No network, no cost, fully deterministic." },
+    { lines: "20-21", text: "A factory used as a FastAPI dependency in the next lesson. Tests override it to return FakeLLM; a different provider would be one new class." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add `ChatModel`, `FakeLLM` and `get_llm()` to `app/llm.py`.
+2. Write ADR-004 in `docs/decisions.md`: which model you use for generation and why, and which criteria would make you reconsider.
+3. Sketch (in comments) what a second implementation for a self-hosted open-weight model would need: an endpoint URL, a request format and a token usage mapping.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Choosing a model from benchmarks alone.", fix: "Evaluate candidates on your own questions and documents." },
+    { mistake: "Assuming self-hosting is cheaper.", fix: "Include GPU idle time, engineering time and operations in the comparison." },
+    { mistake: "Calling a provider SDK throughout the codebase.", fix: "Code against an interface; keep provider details in one class." },
+    { mistake: "Treating 'open' as 'free to use for anything'.", fix: "Check the model's licence and usage terms." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What is a main advantage of self-hosting an open-weight model?", options: ["No operations work", "Data stays on your infrastructure and you control the model", "Always the most capable", "No hardware costs"], answer: 1, explain: "Self-hosting gives control and data locality at the cost of operating it." },
+    { q: "What does the ChatModel Protocol enable?", options: ["Faster inference", "Swapping implementations, including a fake for tests, without changing callers", "Free tokens", "Automatic fine-tuning"], answer: 1, explain: "Callers depend on the interface, not a specific provider." },
+    { q: "How should you choose between candidate models?", options: ["Pick the most popular", "Evaluate them on your own tasks and weigh cost, latency and data needs", "Pick the newest", "Pick the cheapest"], answer: 1, explain: "Your tasks and constraints decide; evaluation provides the evidence." }
+  ]}
+/>
+
+<Integration>
+
+`app/llm.py` now defines a `ChatModel` interface with two implementations: the real `LLMClient` and a `FakeLLM`. Next lesson, a route finally calls the model: `POST /ask`.
+
+</Integration>

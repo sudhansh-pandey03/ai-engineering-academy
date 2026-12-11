@@ -1,0 +1,157 @@
+---
+title: "Function Calling in Agents"
+description: "Execute tool calls, return results, and handle parallel calls."
+phase: "phase-06"
+order: 4
+duration: 25
+objectives:
+  - "Execute registry tools from the agent loop"
+  - "Run parallel tool calls concurrently and return every result together"
+  - "Keep tool output wrapped as untrusted data"
+milestone: "Controlled agent"
+---
+
+<What>
+
+You will replace the simple `run_tool()` with `execute_tool_calls()`: it looks up each requested tool in the registry, runs all calls from one turn **concurrently**, wraps their output as untrusted data and returns every result, including errors, in the order the API expects.
+
+</What>
+
+<Why>
+
+Models often request several tools in one turn: "search the handbook *and* the IT guide". Running them one after another wastes time; dropping one breaks the conversation (every `tool_use` needs a matching `tool_result`). And tool output comes from documents anyone may have written, so it needs the same untrusted wrapping as retrieved context.
+
+</Why>
+
+<Analogy title="A kitchen with several orders at once">
+
+When a table orders three dishes, a good kitchen cooks them at the same time and serves them together. Each plate is labelled with the order it belongs to. If one dish can't be made, the waiter still brings the others and explains the missing one, rather than bringing nothing at all.
+
+</Analogy>
+
+<Technical>
+
+- **Parallel tool use**: one assistant turn can contain several `tool_use` blocks. They're independent, so they can run concurrently.
+- **Every `tool_use` id needs exactly one `tool_result`**, all in the next user message. Missing or extra results cause an API error.
+- **Lookups go through the registry**, never through names constructed from model output.
+- **Handlers are ordinary synchronous Python** (retrieval is CPU-bound), so run each in a worker thread and gather them with `asyncio.gather`.
+- **Results**: JSON-serialise the output and wrap it with `wrap_untrusted()`. Failures become `is_error` results with the exception type and message.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Tool Registry** gets its executor, and the **Agent Loop** delegates all tool handling to it.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/agent.py (additions)"
+  code={String.raw`import asyncio
+import json
+
+from fastapi.concurrency import run_in_threadpool
+
+from app.prompts import wrap_untrusted
+from app.tools import Tool
+
+
+def error_result(tool_use_id: str, message: str) -> dict:
+    return {"type": "tool_result", "tool_use_id": tool_use_id, "content": message, "is_error": True}
+
+
+async def execute_one(block, registry: dict[str, Tool]) -> dict:
+    tool = registry.get(block.name)
+    if tool is None:
+        return error_result(block.id, f"Unknown tool {block.name!r}. Available: {', '.join(registry)}")
+    try:
+        output = await run_in_threadpool(tool.handler, **block.input)
+    except Exception as exc:
+        return error_result(block.id, f"{type(exc).__name__}: {exc}")
+    content = wrap_untrusted(json.dumps(output), f"tool {tool.name}")
+    return {"type": "tool_result", "tool_use_id": block.id, "content": content}
+
+
+async def execute_tool_calls(content: list, registry: dict[str, Tool]) -> list[dict]:
+    blocks = [block for block in content if block.type == "tool_use"]
+    return list(await asyncio.gather(*(execute_one(block, registry) for block in blocks)))`}
+  steps={[
+    { lines: "10-11", text: "A helper for error results, so every failure has the same shape." },
+    { lines: "14-17", text: "Look the tool up in the registry. An unknown name gets an error that lists the real tools, so the model can correct itself." },
+    { lines: "18-21", text: "Run the synchronous handler in a worker thread. Any exception becomes an error result instead of crashing the run." },
+    { lines: "22-23", text: "Successful output is serialised and wrapped as untrusted content from this tool." },
+    { lines: "26-28", text: "Collect every tool_use block from the turn and run them concurrently. gather() preserves order, giving one result per call." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/agent.py (loop changes)"
+  code={String.raw`async def run_agent(client, task: str, registry: dict[str, Tool], max_steps: int = MAX_STEPS) -> AgentResult:
+    definitions = [tool.definition() for tool in registry.values()]
+    # ... same loop as before, with tools=definitions, and:
+        messages.append({"role": "assistant", "content": response.content})
+        tool_calls += [b.name for b in response.content if b.type == "tool_use"]
+        messages.append({"role": "user", "content": await execute_tool_calls(response.content, registry)})`}
+/>
+
+Expose the agent through the API:
+
+<Code
+  filename="knowledge-assistant/app/main.py (addition)"
+  code={String.raw`from app.agent import run_agent
+from app.tools import build_registry
+
+registry = build_registry(store)
+
+
+class AgentTask(BaseModel):
+    task: str = Field(min_length=10, max_length=2000)
+
+
+@app.post("/agent/runs")
+async def agent_run(body: AgentTask) -> dict:
+    result = await run_agent(anthropic.AsyncAnthropic(), body.task, registry)
+    return {"answer": result.answer, "steps": result.steps, "stopped_because": result.stopped_because, "tool_calls": result.tool_calls}`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add the executor, update `run_agent()` and add `POST /agent/runs`.
+2. Ask: "Compare what the handbook and the IT guide say about passwords." Check the logs for two `search_documents` calls in one turn.
+3. Unit-test `execute_tool_calls()` with fake blocks: an unknown tool and a raising handler both produce `is_error` results, and results keep the input order.
+4. Commit: `git commit -m "Execute registry tools in parallel"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Returning results for only some tool_use blocks.", fix: "Every tool_use id needs exactly one tool_result." },
+    { mistake: "Sending each result in a separate message.", fix: "Return all of a turn's results in one user message." },
+    { mistake: "Running independent tool calls sequentially.", fix: "Run them concurrently with asyncio.gather." },
+    { mistake: "Passing raw tool output to the model.", fix: "Wrap it as untrusted data." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "The model requests 3 tools in one turn. How many tool_result blocks must you send?", options: ["1", "3, in one user message", "3, in three messages", "Only for successful calls"], answer: 1, explain: "One result per call, all in the next user message." },
+    { q: "Why use run_in_threadpool for handlers?", options: ["To use the GPU", "They're synchronous, CPU-bound functions that would block the event loop", "The API requires it", "To retry them"], answer: 1, explain: "Worker threads keep async code responsive." },
+    { q: "What should an unknown tool name produce?", options: ["A crash", "An is_error result listing the available tools", "A dynamic import", "Nothing"], answer: 1, explain: "A helpful error lets the model correct itself." }
+  ]}
+/>
+
+<Integration>
+
+The agent now runs real tools concurrently and safely through `POST /agent/runs`. But each run starts from scratch, with no memory of previous conversations. Next: **agent memory**.
+
+</Integration>

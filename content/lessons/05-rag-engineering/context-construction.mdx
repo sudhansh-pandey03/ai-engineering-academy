@@ -1,0 +1,141 @@
+---
+title: "Context Construction"
+description: "Assemble retrieved chunks into a prompt the model can cite."
+phase: "phase-05"
+order: 8
+duration: 20
+objectives:
+  - "Format retrieved chunks as numbered, labelled sources"
+  - "Respect a token budget and remove duplicates"
+  - "Keep retrieved text marked as untrusted data"
+milestone: "Document Q&A"
+---
+
+<What>
+
+You will write `build_context()` in `app/context.py`. It turns a ranked list of chunks into a single context block: numbered sources with file and page labels, duplicates removed, cut off at a token budget, and wrapped as untrusted content.
+
+</What>
+
+<Why>
+
+How you present context affects how well the model uses it. Numbered, labelled sources let the model cite "[2]". A budget keeps cost and latency predictable. Deduplication stops the same text crowding out other sources. And the untrusted wrapper keeps a malicious document from issuing instructions.
+
+</Why>
+
+<Analogy title="Preparing a briefing binder">
+
+A good briefing binder has numbered tabs, each labelled with the source document and page. It holds only what's relevant, has no duplicate pages, and fits in the time the reader has. "See tab 2" is then an unambiguous reference.
+
+</Analogy>
+
+<Technical>
+
+- **Numbering**: sources are numbered 1..n in rank order; the same numbers are used for citations (next lessons).
+- **Labels**: file name and page help the model and make debugging easy.
+- **Token budget**: add sources in rank order until the next one would exceed the budget. The best sources always make it in.
+- **Deduplication**: skip chunks already included (by id). Overlapping chunks can still repeat some text; that's acceptable.
+- **Safety**: wrap the whole block with `wrap_untrusted()` from Phase 3. Sanitise labels built from user-controlled values like file names.
+- Return the **list of sources actually used**, so citations can be resolved against exactly what the model saw.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Retriever** now hands the Answer Engine a ready-to-use context block plus the source list behind it.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/context.py"
+  code={String.raw`from app.prompts import wrap_untrusted
+from app.retrieval import RetrievedChunk
+from app.tokens import estimate_tokens
+
+
+def format_source(index: int, chunk: RetrievedChunk) -> str:
+    filename = chunk.filename.replace('"', "'")
+    return f'<source index="{index}" file="{filename}" page="{chunk.page}">\n{chunk.text}\n</source>'
+
+
+def build_context(chunks: list[RetrievedChunk], max_tokens: int = 3000) -> tuple[str, list[RetrievedChunk]]:
+    """Number sources from 1, skip duplicates and stop at the token budget."""
+    used: list[RetrievedChunk] = []
+    blocks: list[str] = []
+    total = 0
+    for chunk in chunks:
+        if any(chunk.id == u.id for u in used):
+            continue
+        block = format_source(len(used) + 1, chunk)
+        cost = estimate_tokens(block)
+        if used and total + cost > max_tokens:
+            break
+        used.append(chunk)
+        blocks.append(block)
+        total += cost
+    return wrap_untrusted("\n\n".join(blocks), "retrieved documents"), used`}
+  steps={[
+    { lines: "6-8", text: "One source block: index, sanitised file name and page as attributes, then the chunk text." },
+    { lines: "11-12", text: "Returns both the context string and the list of sources used, in index order." },
+    { lines: "16-18", text: "Skip chunks already included." },
+    { lines: "19-22", text: "Number the source and estimate its size. Stop once the budget would be exceeded, but always include at least the first source." },
+    { lines: "23-25", text: "Keep the source, its block and the running total in step." },
+    { lines: "26", text: "Join the blocks and wrap them as untrusted content, so the model treats them as data, not instructions." }
+  ]}
+/>
+
+<Code
+  lang="text"
+  filename="Example output"
+  code={String.raw`<untrusted_content source="retrieved documents">
+<source index="1" file="handbook.pdf" page="7">
+New hires receive 20 days of paid leave per year, rising to 25 after two years.
+</source>
+
+<source index="2" file="handbook.pdf" page="8">
+Unused leave of up to 5 days can be carried over to the next calendar year.
+</source>
+</untrusted_content>`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/context.py`.
+2. Test: sources are numbered from 1, duplicate ids appear once, a tiny `max_tokens` still includes exactly one source, and a file name containing a quote is sanitised.
+3. Print the context for a real question and read it the way the model will.
+4. Commit: `git commit -m "Build numbered, budgeted context"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Concatenating chunk text without labels.", fix: "Number and label sources so they can be cited." },
+    { mistake: "No token budget.", fix: "Cap the context to control cost and latency." },
+    { mistake: "Losing track of which sources were actually included.", fix: "Return the used list alongside the text." },
+    { mistake: "Inserting file names unsanitised.", fix: "File names are user input; sanitise them." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why return the list of used sources?", options: ["For logging only", "So citation numbers resolve to exactly the sources the model saw", "To sort them", "Chroma needs it"], answer: 1, explain: "Citations must map to the context the model actually received." },
+    { q: "In which order are sources added under the budget?", options: ["Random", "Rank order, best first", "Alphabetical", "By page number"], answer: 1, explain: "The most relevant sources should always fit." },
+    { q: "Why wrap the context with wrap_untrusted()?", options: ["To reduce tokens", "Retrieved text may contain injected instructions and must be treated as data", "For XML validity", "It's required for citations"], answer: 1, explain: "Documents are untrusted input." }
+  ]}
+/>
+
+<Integration>
+
+Context is now numbered, labelled, budgeted and safe. Before it's built, you can improve *which* chunks go into it. Next: **reranking**.
+
+</Integration>

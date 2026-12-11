@@ -1,0 +1,115 @@
+---
+title: "Virtual Environments"
+description: "Isolate and pin your project's dependencies."
+phase: "phase-01"
+order: 8
+duration: 15
+objectives:
+  - "Explain why each project needs its own isolated environment"
+  - "Create, activate and use a virtual environment"
+  - "Pin dependencies in requirements.txt for reproducible installs"
+milestone: "Backend foundation"
+---
+
+<What>
+
+You will give your assistant its own **virtual environment** (a private set of installed packages) and record exact versions in `requirements.txt`, so anyone (a teammate, CI or a Docker build) can recreate your setup identically.
+
+</What>
+
+<Why>
+
+AI libraries move fast and break compatibility often. If two projects share one global Python, upgrading a package for one can silently break the other. Unpinned installs also drift: the same `pip install` gives different versions next month, and "it worked yesterday" becomes a mystery. Isolation and pinning turn your environment into something you can reproduce.
+
+</Why>
+
+<Analogy title="Each recipe gets its own pantry">
+
+Imagine one shared pantry for every recipe you cook: switching brands of flour for the bread ruins the cake. A virtual environment gives each recipe its own pantry. `requirements.txt` is the shopping list with exact brands and sizes, so anyone can stock an identical pantry.
+
+</Analogy>
+
+<Technical>
+
+- `python -m venv .venv` creates a folder containing a Python interpreter link and an empty `site-packages` for this project.
+- **Activate** it so `python` and `pip` point inside it: `source .venv/bin/activate` (macOS/Linux) or `.venv\Scripts\activate` (Windows). Your prompt shows `(.venv)`.
+- `pip install package` now installs only into `.venv`. `deactivate` returns to the global Python.
+- `pip freeze > requirements.txt` writes every installed package with its exact version; `pip install -r requirements.txt` reproduces it.
+- Pin **direct** dependencies with `==` in a hand-written requirements file, and keep it small and intentional. Tools like `uv` or `pip-tools` can generate full lockfiles when projects grow.
+- Never commit `.venv/`; it is large and machine-specific.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The environment is the base layer of the **Workspace**. Phase 8's Dockerfile and CI pipeline both install from this exact `requirements.txt`, which is why pinning now prevents "works on my machine" later.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  lang="text"
+  filename="knowledge-assistant/requirements.txt"
+  code={String.raw`# Web API
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+
+# Configuration and validation
+pydantic==2.10.4
+pydantic-settings==2.7.1
+
+# HTTP client for external APIs (lesson 10)
+httpx==0.28.1
+
+# Development tools
+pytest==8.3.4
+ruff==0.8.4`}
+  steps={[
+    { lines: "1-3", text: "FastAPI and the Uvicorn server. The [standard] extra installs faster optional components like uvloop where supported." },
+    { lines: "5-7", text: "Pydantic for schemas and pydantic-settings for configuration. Exact == versions make installs reproducible." },
+    { lines: "9-10", text: "httpx, the async HTTP client used in the next-but-one lesson. Comments explain WHY each dependency exists." },
+    { lines: "12-14", text: "pytest for tests and ruff for linting. You'll wire both into CI in Phase 8. Versions shown are examples: pin whatever you actually installed and tested." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. In the project folder: `python -m venv .venv` and activate it.
+2. Check `python -c "import sys; print(sys.prefix)"` points inside `.venv`.
+3. `pip install fastapi "uvicorn[standard]" pydantic-settings httpx pytest ruff`
+4. Run `pip freeze`, then write `requirements.txt` with the versions you actually got for your direct dependencies.
+5. Prove reproducibility: delete `.venv`, recreate it, run `pip install -r requirements.txt`, and start the server again.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Forgetting to activate the environment and installing globally.", fix: "Check for (.venv) in your prompt, or run .venv/bin/python -m pip explicitly." },
+    { mistake: "Committing the .venv folder.", fix: "Add .venv/ to .gitignore; commit requirements.txt instead." },
+    { mistake: "Leaving dependencies unpinned (fastapi instead of fastapi==x.y.z).", fix: "Pin exact versions so every install matches what you tested." },
+    { mistake: "Selecting the wrong interpreter in your editor.", fix: "Point VS Code's Python interpreter at .venv so linting and debugging use the same packages." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What problem does a virtual environment solve?", options: ["Makes Python faster", "Isolates each project's packages so they can't conflict", "Encrypts your code", "Replaces Git"], answer: 1, explain: "Each venv has its own site-packages, so projects can depend on different versions safely." },
+    { q: "Which command reproduces an environment from a pinned file?", options: ["pip freeze", "pip install -r requirements.txt", "python -m venv", "pip upgrade"], answer: 1, explain: "pip install -r installs exactly what the file lists." },
+    { q: "Why pin versions with ==?", options: ["It's required by pip", "So future installs match what you tested", "It makes packages smaller", "It enables async"], answer: 1, explain: "Unpinned installs drift to new versions that may break your code." }
+  ]}
+/>
+
+<Integration>
+
+`requirements.txt` now defines your assistant's environment. Each phase adds a few pinned lines (the Anthropic SDK, sentence-transformers, Chroma, pypdf), and Phase 8 builds the production image from this file. Next, put the project under version control before it grows further.
+
+</Integration>

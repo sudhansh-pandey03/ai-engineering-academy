@@ -1,0 +1,149 @@
+---
+title: "RAG Evaluation Basics"
+description: "Measure retrieval hit rate and answer faithfulness."
+phase: "phase-05"
+order: 12
+duration: 25
+objectives:
+  - "Separate retrieval quality from answer quality"
+  - "Compute hit rate and MRR over a small labelled question set"
+  - "Use measurements to compare pipeline settings"
+milestone: "Document Q&A"
+---
+
+<What>
+
+You will write `evals/rag_eval.py`, which runs a set of labelled questions through retrieval and reports **hit rate** and **MRR**: how often the right page is found, and how high it ranks. Then you'll use it to compare the pipeline with and without the reranker.
+
+</What>
+
+<Why>
+
+Every setting you've chosen (chunk size, overlap, thresholds, k, reranking) was a reasonable guess. Without measurement, changing any of them is a gamble: you fix one question and silently break three others. A small evaluation turns guesses into decisions, and it's the habit that separates AI engineering from prompt tinkering.
+
+</Why>
+
+<Analogy title="A practice exam with an answer key">
+
+To know if a study method works, you don't ask "does it feel better?" You take a practice exam with an answer key, score it, change the method, and take it again. Your labelled questions are the practice exam; the expected pages are the answer key.
+
+</Analogy>
+
+<Technical>
+
+- **Evaluate the stages separately**:
+  - **Retrieval**: was the right source found?
+  - **Generation**: is the answer correct and faithful to the sources?
+- **Labelled cases**: a question plus where the answer lives (file and page). Twenty to fifty real questions go a long way.
+- **Hit rate@k**: the share of questions whose correct page appears in the top k results.
+- **MRR (mean reciprocal rank)**: the average of 1 / rank of the first correct result (0 if missing). It rewards ranking the answer first.
+- **Faithfulness**: does every claim in the answer follow from the cited sources? Start by reviewing answers by hand; Phase 7 automates it with graders.
+- Re-run the evaluation **after every pipeline change** and keep the results.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The first evaluation harness attaches to the **Answer Engine**. It grows into the full Eval Suite in Phase 7.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/evals/rag_eval.py"
+  code={String.raw`from app.rerank import rerank
+from app.retrieval import RetrievedChunk, retrieve
+from app.vector_store import VectorStore
+
+CASES = [
+    {"question": "How many days of leave do new hires get?", "filename": "handbook.pdf", "page": 7},
+    {"question": "Can I carry unused leave into next year?", "filename": "handbook.pdf", "page": 8},
+    {"question": "How do I reset my VPN password?", "filename": "it-guide.pdf", "page": 2},
+    # add 20+ real questions from your own documents
+]
+
+
+def first_hit_rank(chunks: list[RetrievedChunk], filename: str, page: int) -> int | None:
+    for rank, chunk in enumerate(chunks, start=1):
+        if chunk.filename == filename and chunk.page == page:
+            return rank
+    return None
+
+
+def evaluate(k: int = 4, use_reranker: bool = True) -> dict:
+    store = VectorStore()
+    ranks: list[int | None] = []
+    for case in CASES:
+        chunks = retrieve(case["question"], store)
+        if use_reranker:
+            chunks = rerank(case["question"], chunks, top_n=k)
+        ranks.append(first_hit_rank(chunks[:k], case["filename"], case["page"]))
+    found = [r for r in ranks if r is not None]
+    return {
+        "cases": len(CASES),
+        "hit_rate": round(len(found) / len(CASES), 3),
+        "mrr": round(sum(1 / r for r in found) / len(CASES), 3),
+        "misses": [c["question"] for c, r in zip(CASES, ranks) if r is None],
+    }
+
+
+if __name__ == "__main__":
+    print("vector only  ", evaluate(use_reranker=False))
+    print("with reranker", evaluate(use_reranker=True))`}
+  steps={[
+    { lines: "5-10", text: "Labelled cases: a question and the file and page where the answer lives. Use real questions about your own documents." },
+    { lines: "13-17", text: "The rank of the first result from the right file and page, or None if it wasn't retrieved." },
+    { lines: "20-27", text: "Run each question through the same retrieval and optional reranking as production, keeping the top k." },
+    { lines: "28-34", text: "Hit rate, MRR, and the list of missed questions. The misses are where you start debugging." },
+    { lines: "37-39", text: "Compare two configurations side by side, the core move of evaluation." }
+  ]}
+/>
+
+<Code
+  lang="text"
+  filename="Example output (your numbers will differ)"
+  code={String.raw`vector only   {'cases': 24, 'hit_rate': 0.792, 'mrr': 0.618, 'misses': [...]}
+with reranker {'cases': 24, 'hit_rate': 0.875, 'mrr': 0.774, 'misses': [...]}`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `evals/rag_eval.py` and write at least 20 labelled questions about documents you've uploaded.
+2. Run `python -m evals.rag_eval` and record the results in `docs/decisions.md`.
+3. Change one setting (chunk size 400 vs 800, or k) and re-run. Keep the change only if the numbers improve.
+4. For five answers from `/ask`, check by hand that every claim is supported by its citations.
+5. Commit and push. Phase 5 is complete.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Evaluating only the final answers.", fix: "Measure retrieval separately to locate failures." },
+    { mistake: "Writing questions by copying sentences from the documents.", fix: "Use realistic questions phrased the way users ask." },
+    { mistake: "Changing several settings at once.", fix: "Change one thing per run so you know what helped." },
+    { mistake: "Running the eval once and forgetting it.", fix: "Re-run after every pipeline change; it's your regression test." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "The correct page is ranked 2nd for a question. What's its reciprocal rank?", options: ["2", "0.5", "1", "0"], answer: 1, explain: "Reciprocal rank = 1 / 2 = 0.5." },
+    { q: "What does hit rate@4 measure?", options: ["Answer length", "The share of questions whose correct source appears in the top 4", "Latency", "Token cost"], answer: 1, explain: "It's a retrieval recall measure at cutoff k." },
+    { q: "Why evaluate retrieval separately from generation?", options: ["It's cheaper only", "To know which stage causes a failure", "Generation can't be measured", "It's required by RAG"], answer: 1, explain: "Different stages need different fixes." }
+  ]}
+/>
+
+<Integration>
+
+**Milestone reached: Document Q&A.** Users can upload PDFs and text files and ask questions; answers are grounded in retrieved, reranked context and cite file and page, and you can measure retrieval quality. In Phase 6 your assistant gains the ability to plan and use tools on its own: **agents**.
+
+</Integration>

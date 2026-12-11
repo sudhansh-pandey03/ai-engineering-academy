@@ -1,0 +1,132 @@
+---
+title: "Temperature and Sampling"
+description: "How models choose between likely next tokens, and what you control today."
+phase: "phase-02"
+order: 7
+duration: 20
+objectives:
+  - "Explain probability distributions, greedy decoding, temperature and top-p"
+  - "Know which controls current Claude models accept, and use effort instead"
+  - "Add model settings to the typed configuration"
+milestone: "First AI response"
+---
+
+<What>
+
+You will learn how a model picks each next token from a probability distribution, what **temperature** and **top-p** traditionally did, and which controls current models actually expose. You'll then add the model settings your `LLMClient` needs.
+
+</What>
+
+<Why>
+
+Older tutorials tell you to "set temperature to 0 for consistent answers." On current Claude models that request is rejected with an error. Knowing *why* sampling exists, and what replaces those knobs today, stops you from copying outdated code and helps you reason about variability in answers.
+
+</Why>
+
+<Analogy title="Choosing a restaurant">
+
+Ranking restaurants by how much you'd enjoy them gives you a distribution. **Greedy** means always picking number one: predictable, sometimes boring. **Temperature** is your adventurousness: low sticks to favourites, high gives long shots a real chance. **Top-p** means "only consider the places that make up the top 90% of my preference, and ignore the rest."
+
+</Analogy>
+
+<Technical>
+
+- At each step the model outputs a **probability distribution** over its vocabulary.
+- **Greedy decoding** always takes the most likely token. **Sampling** draws randomly according to the probabilities.
+- **Temperature** rescales the distribution: below 1 sharpens it (more predictable), above 1 flattens it (more diverse). **Top-p** (nucleus sampling) and **top-k** restrict sampling to the most likely tokens.
+- **Current Claude models don't accept these parameters.** Sending `temperature`, `top_p` or `top_k` returns a 400 error. Sampling is managed by the model.
+- What you control instead:
+  - **effort** (`low`, `medium`, `high`, `xhigh`, `max`, set via `output_config`): how much the model thinks and how many tokens it spends. Lower is faster and cheaper; higher is more thorough.
+  - **max_tokens**: the cap on output length.
+  - **The prompt**: the strongest lever for tone, format and consistency (Phase 3).
+- Some variation between runs is normal. Design for it: validate outputs (Phase 3) and evaluate over many samples (Phase 7).
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The model choice and its controls become **configuration** of the LLM Client, so they can change per environment without code changes.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/config.py (updated)"
+  code={String.raw`from functools import lru_cache
+from typing import Literal
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    app_name: str = "AI Knowledge Assistant"
+    app_env: str = "development"
+    anthropic_api_key: SecretStr | None = None
+    max_question_chars: int = 2000
+
+    # Model settings
+    llm_model: str = "claude-opus-5-5"
+    llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    llm_max_tokens: int = 2048
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()`}
+  steps={[
+    { lines: "8-14", text: "The settings from Phase 1 are unchanged: app name, environment, the optional API key and the question length limit." },
+    { lines: "17", text: "The model ID is configuration, not code. Changing models is an environment variable (LLM_MODEL), not a deploy of new logic." },
+    { lines: "18", text: "Effort replaces temperature as your main quality/cost dial. A Literal type means a typo like 'meduim' fails at startup, not in production." },
+    { lines: "19", text: "The output cap. Answers longer than this stop with stop_reason 'max_tokens', so pick a value with headroom." },
+    { lines: "22-27", text: "Same cached loader as before: settings are read once and shared." }
+  ]}
+/>
+
+<Callout type="warning">If you find older code that passes `temperature=0`, remove the parameter when moving to current Claude models. For consistent formatting, use clear instructions, examples and structured outputs (Phase 3).</Callout>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Update `app/config.py` and add `LLM_MODEL`, `LLM_EFFORT` and `LLM_MAX_TOKENS` placeholders to `.env.example`.
+2. Use the visualizer above: compare how low and high temperature reshape the same distribution.
+3. Set `LLM_EFFORT=meduim` (misspelled) in `.env` and start the app. Read the validation error, then fix it.
+4. Commit: `git commit -m "Add model settings"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Copying temperature=0 from old tutorials.", fix: "Current Claude models reject sampling parameters; remove them and steer with prompts and effort." },
+    { mistake: "Hard-coding the model ID in many files.", fix: "Keep it in one setting so upgrades are one-line changes." },
+    { mistake: "Expecting identical output on every run.", fix: "Design for variation: validate structure and evaluate over many samples." },
+    { mistake: "Using max effort everywhere.", fix: "Start lower for simple tasks and raise effort only where measurements show better results." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What does a lower temperature do in classic sampling?", options: ["Makes output more random", "Sharpens the distribution toward the most likely tokens", "Shortens the output", "Disables the model"], answer: 1, explain: "Lower temperature concentrates probability on top tokens." },
+    { q: "What happens if you send temperature to a current Claude model?", options: ["It is ignored", "The request is rejected with a 400 error", "It doubles the cost", "It works as usual"], answer: 1, explain: "Sampling parameters are not accepted on current models; steer with prompts and effort." },
+    { q: "Which setting trades thoroughness against cost and speed?", options: ["top_k", "effort", "stop_sequences", "seed"], answer: 1, explain: "Effort controls how much the model thinks and spends; lower is faster and cheaper." }
+  ]}
+/>
+
+<Integration>
+
+`Settings` now holds `llm_model`, `llm_effort` and `llm_max_tokens`, so `LLMClient` can run. Next you'll make the client **provider-agnostic**, so your app isn't welded to one model.
+
+</Integration>

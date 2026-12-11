@@ -1,0 +1,148 @@
+---
+title: "Citations"
+description: "Link every claim back to the chunk that supports it."
+phase: "phase-05"
+order: 11
+duration: 20
+objectives:
+  - "Have the model mark which sources support each claim"
+  - "Resolve source numbers to file, page and excerpt in code"
+  - "Reject citations to sources that don't exist"
+milestone: "Document Q&A"
+---
+
+<What>
+
+You will make answers **cite their sources**: the model marks claims with `[1]`, `[2]` and lists the sources it used, and your code resolves those numbers to file names, page numbers and excerpts. Invalid citations are removed, not trusted.
+
+</What>
+
+<Why>
+
+Citations turn "trust me" into "check for yourself." Users can verify important answers in seconds, reviewers can audit behaviour, and answers without valid citations become a warning sign you can detect automatically. For a knowledge assistant in a company, verifiable answers are what earn adoption.
+
+</Why>
+
+<Analogy title="Footnotes in a report">
+
+A good report puts a small number after each claim and lists the sources at the bottom. Readers can follow any footnote to the original. If a footnote points to a source that isn't in the bibliography, an editor removes it, because a fake footnote is worse than none.
+
+</Analogy>
+
+<Technical>
+
+- The model sees numbered sources (from `build_context()`) and returns:
+  - `answer`: text with inline markers such as `[1]`.
+  - `cited_sources`: the numbers it relied on.
+- **Your code, not the model, resolves citations**: number → the `RetrievedChunk` at that position → file, page and an excerpt. The model never writes file names or page numbers, so it can't invent them.
+- **Validate**: drop numbers outside 1..n and strip inline markers that point to them.
+- An answer with **no valid citations** is downgraded to low confidence. In Phase 7 it can trigger a warning or a block.
+- `ask_structured()` is generalised to take any Pydantic schema, so the same method serves different response types.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Answer Engine** returns `CitedAnswer`: the answer, its confidence and resolved citations. This completes the query pipeline.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/schemas.py (addition)"
+  code={String.raw`class GroundedAnswer(BaseModel):
+    answer: str = Field(description="The answer, with markers like [1] after each claim, matching source numbers.")
+    cited_sources: list[int] = Field(description="Numbers of the sources the answer relies on.")
+    confidence: Literal["high", "medium", "low"]
+
+
+class Citation(BaseModel):
+    index: int
+    filename: str
+    page: int
+    excerpt: str
+
+
+class CitedAnswer(BaseModel):
+    answer: str
+    confidence: Literal["high", "medium", "low"]
+    citations: list[Citation]`}
+  steps={[
+    { lines: "1-4", text: "What the model fills in: text with inline markers, the list of source numbers used, and a confidence level." },
+    { lines: "7-11", text: "A resolved citation, built by your code from retrieval metadata." },
+    { lines: "14-17", text: "What the API returns to clients. Citations come only from your own data." }
+  ]}
+/>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/rag.py (additions)"
+  code={String.raw`import re
+
+
+def resolve_citations(result: GroundedAnswer, sources: list[RetrievedChunk]) -> CitedAnswer:
+    citations = [
+        Citation(index=i, filename=sources[i - 1].filename, page=sources[i - 1].page, excerpt=sources[i - 1].text[:200])
+        for i in sorted(set(result.cited_sources))
+        if 1 <= i <= len(sources)
+    ]
+    valid = {c.index for c in citations}
+    answer = re.sub(r"\[(\d+)\]", lambda m: m.group(0) if int(m.group(1)) in valid else "", result.answer)
+    confidence = result.confidence if citations else "low"
+    return CitedAnswer(answer=answer.strip(), confidence=confidence, citations=citations)
+
+
+# in answer_question(), replace the final line:
+    context, sources = build_context(best)
+    content = f"{context}\n\n<question>{normalise_question(question)}</question>"
+    result = await llm.ask_structured(RAG_SYSTEM_PROMPT, [{"role": "user", "content": content}], GroundedAnswer)
+    return resolve_citations(result, sources)`}
+  steps={[
+    { lines: "4-9", text: "Build a Citation for each distinct, in-range source number. sources[i - 1] because citations count from 1." },
+    { lines: "10-11", text: "Remove inline markers that point to sources that don't exist." },
+    { lines: "12", text: "No valid citation means the answer isn't demonstrably grounded, so confidence drops to low." },
+    { lines: "17-20", text: "answer_question() now keeps the used sources, requests a GroundedAnswer and resolves its citations. ask_structured() takes the schema as a third argument." }
+  ]}
+/>
+
+Add a sentence to `RAG_RULES`: "After each claim, add the number of the supporting source in square brackets, like [2], and list those numbers in cited_sources." Change `/ask`'s `response_model` and `NOT_FOUND` to `CitedAnswer`.
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add the schemas, generalise `ask_structured(system, messages, schema)` in `LLMClient` and `FakeLLM`, and add `resolve_citations()`.
+2. Ask a question and open the cited file at the cited page: does it support the claim?
+3. Unit-test `resolve_citations()`: out-of-range numbers are dropped along with their markers, duplicates collapse, and no citations means low confidence.
+4. Commit: `git commit -m "Resolve citations to file and page"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Letting the model write file names and page numbers.", fix: "The model cites numbers; your code resolves them from metadata." },
+    { mistake: "Trusting every citation number.", fix: "Validate against the sources actually provided." },
+    { mistake: "Showing citations without excerpts.", fix: "A short excerpt lets users verify quickly." },
+    { mistake: "Treating uncited answers like cited ones.", fix: "Lower confidence and flag them." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Who maps citation numbers to file and page?", options: ["The model", "Your code, using retrieval metadata", "The user", "Chroma automatically"], answer: 1, explain: "Resolution in code means the model can't invent sources." },
+    { q: "With 3 sources, the model cites [5]. What happens?", options: ["It's shown as-is", "It's dropped and its marker removed", "The request fails", "It maps to source 3"], answer: 1, explain: "Out-of-range citations are invalid." },
+    { q: "Why use sources[i - 1]?", options: ["A bug", "Source numbers start at 1, list indices at 0", "To skip the first source", "For sorting"], answer: 1, explain: "Human-facing numbering is 1-based." }
+  ]}
+/>
+
+<Integration>
+
+Answers now carry verifiable citations to file and page. The pipeline is complete, but is it *good*? Next you'll measure it with a first **RAG evaluation**.
+
+</Integration>

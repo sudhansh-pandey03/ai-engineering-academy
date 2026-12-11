@@ -1,0 +1,131 @@
+---
+title: "Variables and Data Structures"
+description: "Store documents and metadata with strings, lists and dictionaries."
+phase: "phase-01"
+order: 2
+duration: 25
+objectives:
+  - "Choose between list, dict, tuple and set for a given job"
+  - "Model a document record as a dictionary and a library as a list of records"
+  - "Loop over, filter and transform collections with comprehensions"
+milestone: "Backend foundation"
+---
+
+<What>
+
+You will learn Python's four built-in collections (**lists**, **dictionaries**, **tuples** and **sets**) and use them to represent the core data of your assistant: documents with an id, a title, text and metadata.
+
+</What>
+
+<Why>
+
+AI engineering is mostly moving structured data around. A model API request is a dictionary containing a list of message dictionaries. A vector search result is a list of records with scores. A chunk is text plus a metadata dictionary. If you can comfortably build, read and transform lists of dicts, you can read almost any AI API documentation.
+
+</Why>
+
+<Analogy title="Filing cabinet, folders and labels">
+
+A **list** is a stack of folders in order: you find things by position (first, second, last). A **dictionary** is one folder with labelled tabs: you find things by name (`"title"`, `"pages"`). Your document library is a stack (list) of folders (dicts). A **set** is a bag of unique stickers: no duplicates allowed. A **tuple** is a sealed envelope: once closed, its contents can't change.
+
+</Analogy>
+
+<Technical>
+
+- **list**: ordered and changeable: `docs = ["a", "b"]`; `docs.append("c")`; `docs[0]` is `"a"`, `docs[-1]` is the last item.
+- **dict**: key → value mapping: `doc = dict(id="d1", title="Handbook")`, usually written with curly-brace literal syntax. Read with `doc["title"]` (raises `KeyError` if missing) or `doc.get("title", "Untitled")` (returns a default).
+- **tuple**: ordered and immutable: `point = (0.12, 0.98)`. Good for fixed pairs like (score, id).
+- **set**: unique, unordered items: `seen = set()`; `seen.add("d1")`. Membership checks (`"d1" in seen`) are very fast.
+- **Comprehensions** build new collections in one readable line: `[d["title"] for d in docs if d["pages"] > 5]`.
+- **Nesting**: values can be collections, so `doc["metadata"]["source"]` reads a dict inside a dict. This is exactly the shape of JSON.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Still inside **Workspace**: before there is any server or AI, you need an in-memory model of your data. These dict shapes become the JSON your API returns in lesson 4 and the metadata stored next to each vector in Phase 4.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/models.py"
+  code={String.raw`"""In-memory document records for early development."""
+
+documents: list[dict] = [
+    {
+        "id": "handbook",
+        "title": "Employee Handbook",
+        "text": "New hires receive 20 days of paid leave per year.",
+        "metadata": {"source": "handbook.pdf", "pages": 12, "tags": ["hr", "leave"]},
+    },
+    {
+        "id": "it-guide",
+        "title": "IT Guide",
+        "text": "Reset your VPN password from the IT portal.",
+        "metadata": {"source": "it-guide.pdf", "pages": 4, "tags": ["it"]},
+    },
+]
+
+
+def find_by_id(doc_id: str) -> dict | None:
+    for doc in documents:
+        if doc["id"] == doc_id:
+            return doc
+    return None
+
+
+def titles_with_tag(tag: str) -> list[str]:
+    return [d["title"] for d in documents if tag in d["metadata"]["tags"]]
+
+
+all_tags: set[str] = {tag for d in documents for tag in d["metadata"]["tags"]}`}
+  steps={[
+    { lines: "3", text: "documents is a list of dicts. The type hint list[dict] documents the shape for readers and editors." },
+    { lines: "4-9", text: "One document is a dict with string keys. Notice metadata is itself a dict, and tags is a list inside it. Nesting like this is normal." },
+    { lines: "19-23", text: "A linear search: loop over the list, compare ids, return the first match. If nothing matches, return None so callers can handle 'not found'." },
+    { lines: "26-27", text: "A list comprehension filters (if tag in ...) and transforms (d[\"title\"]) in one step. Reads as: titles of documents that have this tag." },
+    { lines: "30", text: "A set comprehension collects every tag across all documents. Duplicates disappear automatically: {'hr', 'leave', 'it'}." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask title="Build your document library">
+
+1. Create `knowledge-assistant/app/` and save the code as `app/models.py`. Add an empty `app/__init__.py` so Python treats the folder as a package.
+2. Start an interactive shell in the project folder: `python`, then `from app.models import *`.
+3. Try `find_by_id("handbook")["metadata"]["pages"]` (expect `12`), `find_by_id("missing")` (expect `None`) and `titles_with_tag("it")`.
+4. Add a third document of your own with at least two tags, then check that `all_tags` includes them (re-import or restart the shell).
+5. Write a comprehension that returns the ids of documents with more than 5 pages.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Using doc[\"key\"] for optional fields and crashing with KeyError.", fix: "Use doc.get(\"key\", default) when a field may be missing, and square brackets when it must exist." },
+    { mistake: "Modifying a list while looping over it.", fix: "Build a new list with a comprehension instead of removing items mid-loop." },
+    { mistake: "Using a mutable default argument such as def add(doc, docs=[]).", fix: "Default to None and create the list inside the function; the default list is shared between calls." },
+    { mistake: "Searching a large list with 'in' repeatedly.", fix: "Convert to a set or index by id in a dict (dict lookups are effectively instant)." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Which structure best represents ONE document with named fields like id and title?", options: ["list", "dict", "set", "tuple"], answer: 1, explain: "A dict maps field names to values, which is exactly what a record (and a JSON object) is." },
+    { q: "What does doc.get(\"author\", \"unknown\") return when doc has no author key?", options: ["None", "KeyError", "\"unknown\"", "An empty string"], answer: 2, explain: "get() returns the default you pass when the key is missing, instead of raising KeyError." },
+    { q: "What does [d[\"id\"] for d in docs if d[\"pages\"] > 5] produce?", options: ["A dict of ids", "A list of ids for documents with more than 5 pages", "The number of long documents", "A set of page counts"], answer: 1, explain: "The comprehension filters with the if clause and maps each kept document to its id." }
+  ]}
+/>
+
+<Integration>
+
+`app/models.py` gives your assistant its first data model. Every later layer keeps this shape: the API returns these records as JSON, the chunker adds `document_id` and `page` metadata in the same style, and the vector database stores a metadata dict next to every vector. Next, you'll package this behaviour into reusable functions and classes.
+
+</Integration>

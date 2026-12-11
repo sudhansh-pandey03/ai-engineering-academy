@@ -1,0 +1,135 @@
+---
+title: "Cloud Deployment"
+description: "Run the container on a managed cloud platform."
+phase: "phase-08"
+order: 6
+duration: 30
+objectives:
+  - "Choose a deployment model for a stateful, single-instance AI service"
+  - "Describe the deployment as code with persistent storage and secrets"
+  - "Deploy, verify and roll back safely"
+milestone: "Deployed capstone"
+---
+
+<What>
+
+You will deploy the assistant's container to a **managed container platform**, described as code in `render.yaml`: one web service built from your Dockerfile, a persistent disk for the vector index, a health check, and secrets set in the platform rather than in the repository.
+
+</What>
+
+<Why>
+
+A project running only on your laptop can't be used, shared or shown in a portfolio. Managed container platforms run your image, restart it if it crashes, give it HTTPS and a URL, and redeploy on every push to `main`. Describing the setup as code makes it reviewable and repeatable.
+
+</Why>
+
+<Analogy title="Renting a fitted-out shop">
+
+You could build a shop from scratch: foundations, wiring, plumbing. Or you rent a fitted-out unit where the landlord handles the building, power and security, and you bring your stock. A managed platform is the fitted-out shop: you bring the container; it handles servers, networking, TLS and restarts.
+
+</Analogy>
+
+<Technical>
+
+- **Deployment options**: managed container platforms (Render, Railway, Fly.io, Google Cloud Run, AWS App Runner and others), Kubernetes, or virtual machines. For one stateful service, a managed platform is the simplest.
+- **Statefulness**: the Chroma index lives on disk, so attach a **persistent disk**. Disks attach to one instance, which matches the single-instance constraint from the architecture review.
+- **Resources**: the embedding and reranker models need memory (plan for at least 1–2 GB of RAM). Choose an instance size accordingly.
+- **Secrets**: set `ANTHROPIC_API_KEY` in the platform's dashboard or secret store. The blueprint declares the variable without a value.
+- **Health checks**: the platform calls `/health` and only routes traffic to healthy containers.
+- **Rollbacks**: every deploy is an image version; rolling back means redeploying the previous one. Keep migrations and data changes backward compatible.
+- The example uses Render's blueprint format; the same concepts map directly onto other platforms.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Cloud** layer: your container, its disk and its secrets, running behind HTTPS and fed by the CI pipeline.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  lang="yaml"
+  filename="knowledge-assistant/render.yaml"
+  code={String.raw`services:
+  - type: web
+    name: knowledge-assistant
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        value: '["https://your-frontend.example"]'
+      - key: DAILY_BUDGET_USD
+        value: "20"
+    disk:
+      name: assistant-data
+      mountPath: /app/data
+      sizeGB: 5`}
+  steps={[
+    { lines: "1-5", text: "One web service, built from your Dockerfile." },
+    { lines: "6-7", text: "Traffic only goes to containers that pass the /health check, and every push to main redeploys." },
+    { lines: "9-10", text: "Production mode switches on the strict validation from the configuration lesson." },
+    { lines: "11-12", text: "sync: false declares the secret without a value: you enter the key in the platform dashboard, so it never touches the repository." },
+    { lines: "13-16", text: "Non-secret configuration lives in the file, reviewed like code." },
+    { lines: "17-20", text: "A persistent disk mounted where the app stores its index and memory, so data survives deploys and restarts." }
+  ]}
+/>
+
+<Callout type="note">Creating a hosting account, connecting it to GitHub and choosing a paid plan with a persistent disk are your decisions to make. This lesson describes the steps; nothing here creates accounts or spends money on your behalf.</Callout>
+
+<Code
+  lang="bash"
+  filename="Verify a deployment"
+  code={String.raw`curl https://your-app.example/health
+curl -X POST https://your-app.example/documents/upload -F "file=@handbook.pdf"
+curl -X POST https://your-app.example/ask -H "Content-Type: application/json" \
+  -d '{"question": "How many days of leave do new hires get?"}'`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `render.yaml` (or the equivalent configuration for the platform you choose).
+2. In the platform, create the service from your repository, then set `ANTHROPIC_API_KEY` in its secret settings.
+3. Deploy, then verify with the commands above: health, upload, ask.
+4. Make a small change, push to `main`, and watch CI then auto-deploy roll it out.
+5. Practise a rollback: redeploy the previous version from the platform's deploy history.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "No persistent disk for the vector index.", fix: "Without one, every deploy wipes all ingested documents." },
+    { mistake: "Secrets in render.yaml or other committed files.", fix: "Declare them without values; set them in the platform." },
+    { mistake: "Scaling to several instances with a single disk and in-memory state.", fix: "Stay at one instance until state moves to shared services." },
+    { mistake: "Undersized instances.", fix: "Models need memory; out-of-memory restarts look like random crashes." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why does the service need a persistent disk?", options: ["For logs", "The Chroma index must survive deploys and restarts", "Docker requires it", "For the API key"], answer: 1, explain: "Container file systems are reset on every deploy." },
+    { q: "What does sync: false do for ANTHROPIC_API_KEY?", options: ["Disables the key", "Declares the variable so its value is entered in the platform, not the repo", "Encrypts it in Git", "Shares it with CI"], answer: 1, explain: "The secret value never enters version control." },
+    { q: "How do you roll back a bad deploy?", options: ["Edit files on the server", "Redeploy the previous image version", "Delete the disk", "Restart the database"], answer: 1, explain: "Immutable images make rollbacks a redeploy." }
+  ]}
+/>
+
+<Integration>
+
+The assistant runs in the cloud with HTTPS, a persistent index, secrets in the platform and automatic deploys. A live service needs watching: next, **monitoring**.
+
+</Integration>

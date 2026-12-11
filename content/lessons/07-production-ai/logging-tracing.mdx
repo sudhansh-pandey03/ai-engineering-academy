@@ -1,0 +1,159 @@
+---
+title: "Logging and Tracing"
+description: "Structured logs and spans across the whole RAG pipeline."
+phase: "phase-07"
+order: 8
+duration: 25
+objectives:
+  - "Explain spans and traces and why they matter for multi-step AI pipelines"
+  - "Implement a span() context manager that records timing, status and attributes"
+  - "Record token usage for every model call"
+milestone: "Production-ready"
+---
+
+<What>
+
+You will add `span()` to `app/telemetry.py`: wrap any pipeline step in it, and it records the step's name, duration, status and attributes (result counts, scores, token usage) as a structured event tied to the request id.
+
+</What>
+
+<Why>
+
+A slow or wrong answer has many possible causes: slow embedding, poor retrieval, a reranker dropping the right chunk, a long model generation. Spans show the anatomy of each request: which step took how long, what it returned, and whether it failed. Without them, you're guessing which of six steps to optimise or fix.
+
+</Why>
+
+<Analogy title="Lap times in a relay race">
+
+A relay team's total time says nothing about who was slow. Lap times for each runner show it immediately. Spans are lap times for each step of your pipeline, recorded for every single request.
+
+</Analogy>
+
+<Technical>
+
+- A **span** is one timed operation with a name, start, duration, status and attributes. A **trace** is all spans for one request.
+- Spans for the RAG pipeline: `retrieve`, `rerank`, `build_context`, `generate`, `guardrails`.
+- **Attributes** turn timing into understanding: number of candidates, top score, chunk ids, tokens in and out, stop reason.
+- **Errors**: a span records `status=error` with the exception type, then re-raises: observability never swallows errors.
+- **Token usage** comes from `response.usage` on every model call: input, output, and cache reads and writes once caching is on.
+- **Standards**: OpenTelemetry is the open standard for traces. Most observability platforms accept it, and this `span()` maps directly onto its concepts when you outgrow log-based tracing.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+**Observability** now reaches inside the Answer Engine, Retriever and LLM Client: every step emits a span.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/telemetry.py (addition)"
+  code={String.raw`from contextlib import contextmanager
+
+
+@contextmanager
+def span(name: str, **attributes):
+    record: dict = {"span": name, **attributes}
+    start = time.perf_counter()
+    try:
+        yield record
+        record["status"] = "ok"
+    except Exception as exc:
+        record["status"] = "error"
+        record["error"] = type(exc).__name__
+        raise
+    finally:
+        record["duration_ms"] = round((time.perf_counter() - start) * 1000, 1)
+        log_event("span", **record)`}
+  steps={[
+    { lines: "4-6", text: "A context manager taking a name and initial attributes. The record dict is yielded so the wrapped code can add attributes as it learns things." },
+    { lines: "8-10", text: "Run the wrapped code; if it finishes, the span is ok." },
+    { lines: "11-14", text: "On failure, record the error type and re-raise. The span never hides an exception." },
+    { lines: "15-17", text: "Always record the duration and emit the span as a structured event with the request id." }
+  ]}
+/>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/rag.py and app/llm.py (instrumented)"
+  code={String.raw`# rag.py
+with span("retrieve", k=12) as s:
+    candidates = await run_in_threadpool(retrieve, question, store, document_id=document_id)
+    s["candidates"] = len(candidates)
+    s["top_score"] = candidates[0].score if candidates else None
+
+with span("rerank") as s:
+    best = await run_in_threadpool(rerank, question, candidates)
+    s["kept"] = [c.id for c in best]
+
+with span("generate", model=settings.llm_model):
+    result = await llm.ask_structured(RAG_SYSTEM_PROMPT, messages, GroundedAnswer)
+
+
+# llm.py, after every API response:
+log_event(
+    "llm_usage",
+    model=settings.llm_model,
+    stop_reason=response.stop_reason,
+    input_tokens=response.usage.input_tokens,
+    output_tokens=response.usage.output_tokens,
+)`}
+  steps={[
+    { lines: "2-5", text: "The retrieve span records how many candidates were found and the best score: the first things to check when an answer is wrong." },
+    { lines: "7-9", text: "The rerank span records which chunk ids survived, so you can see if the right one was dropped." },
+    { lines: "11-12", text: "The generate span times the model call. It is usually the longest step." },
+    { lines: "16-22", text: "Every model response logs its stop reason and token usage, the raw material for cost tracking." }
+  ]}
+/>
+
+<Code
+  lang="json"
+  filename="One request, as log lines (abridged)"
+  code={String.raw`{"event": "span", "request_id": "3f9a1c", "span": "retrieve", "candidates": 12, "top_score": 0.71, "status": "ok", "duration_ms": 38.2}
+{"event": "span", "request_id": "3f9a1c", "span": "rerank", "kept": ["a1b2:p7:c0", "a1b2:p8:c1"], "status": "ok", "duration_ms": 61.5}
+{"event": "llm_usage", "request_id": "3f9a1c", "stop_reason": "end_turn", "input_tokens": 1830, "output_tokens": 164}
+{"event": "span", "request_id": "3f9a1c", "span": "generate", "model": "claude-opus-5-5", "status": "ok", "duration_ms": 2840.1}
+{"event": "request", "request_id": "3f9a1c", "path": "/ask", "status": 200, "duration_ms": 2971.4}`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Add `span()` and instrument retrieve, rerank, generate and the guardrail checks, plus `llm_usage` logging in every `LLMClient` method.
+2. Ask a question, then filter your logs by its request id. Which step dominates the total time?
+3. Make retrieval fail (point `chroma_path` at a read-only folder) and confirm the span records `status=error`.
+4. Write a small script that reads a log file and prints the average duration per span name.
+5. Commit: `git commit -m "Tracing spans and token usage"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Timing only the whole request.", fix: "Span every pipeline step so you can see where time goes." },
+    { mistake: "Spans that swallow exceptions.", fix: "Record the error and re-raise." },
+    { mistake: "Spans without attributes.", fix: "Add counts, scores, ids and token usage to explain behaviour." },
+    { mistake: "Ignoring usage data from responses.", fix: "Log it for every call; cost tracking depends on it." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What is a trace?", options: ["One log line", "All spans of one request, showing its steps over time", "A metric", "An error message"], answer: 1, explain: "Traces are collections of spans sharing a request id." },
+    { q: "What should span() do when the wrapped code raises?", options: ["Swallow the error", "Record status=error and re-raise", "Retry", "Return None"], answer: 1, explain: "Observability must never change program behaviour." },
+    { q: "Where does accurate token usage come from?", options: ["Estimating characters / 4", "response.usage on each API response", "The prompt length", "The vector store"], answer: 1, explain: "The API reports exact usage for every call." }
+  ]}
+/>
+
+<Integration>
+
+Every request now produces a trace of timed, annotated spans and exact token usage. With visibility in place, you can protect the service from overload: **rate limiting**.
+
+</Integration>

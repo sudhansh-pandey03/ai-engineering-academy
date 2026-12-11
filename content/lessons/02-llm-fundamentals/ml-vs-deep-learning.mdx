@@ -1,0 +1,117 @@
+---
+title: "Machine Learning vs Deep Learning"
+description: "How systems learn from data, and why neural networks changed everything."
+phase: "phase-02"
+order: 2
+duration: 20
+objectives:
+  - "Explain training, parameters and generalisation in plain language"
+  - "Contrast classic machine learning with deep learning"
+  - "Justify using pretrained models instead of training your own"
+milestone: "First AI response"
+---
+
+<What>
+
+You will learn what "learning" means for a machine: adjusting numbers (parameters) until predictions match examples. You'll also see why deep learning, with its millions to billions of parameters learning their own features, made language models possible.
+
+</What>
+
+<Why>
+
+You won't train models in this course, but you'll constantly reason about *how* they were trained: why they're good at some tasks and weak at others, why they can't know recent events, why they sometimes produce confident nonsense. That reasoning starts with a correct picture of training.
+
+</Why>
+
+<Analogy title="Learning to throw darts">
+
+Classic ML is a coach who decides what matters ("watch your elbow angle and release speed") and you tune just those few things by practising. Deep learning is learning by pure repetition with thousands of tiny muscle adjustments, figuring out by yourself which details matter. It needs far more practice (data and compute), but it can discover subtleties no coach would have listed.
+
+</Analogy>
+
+<Technical>
+
+- A model is a function with adjustable **parameters**. **Training** shows it examples, measures the error with a **loss function**, and nudges parameters to reduce the error (gradient descent), many millions of times.
+- **Classic ML** (linear models, decision trees) works on **features engineers design**: word counts, lengths, prices. Fast and data-efficient, limited by the chosen features.
+- **Deep learning** stacks layers of neurons; early layers learn simple patterns, later layers combine them into abstract ones. Features are **learned**, not designed.
+- **Generalisation**: a good model performs well on data it never saw. Memorising the training set (overfitting) is failure.
+- **Pretraining → adaptation**: large models are pretrained once on huge datasets at enormous cost, then adapted (fine-tuning, instruction tuning) for tasks. You consume the result through an API.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Still shaping the **LLM Client**: understanding training explains why your client will *send* knowledge in every request rather than expect the model to have it.
+
+</Architecture>
+
+<CodeSection>
+
+A tiny, runnable example of "learning" (fitting a single parameter by gradient descent) shows that training is just repeated small corrections:
+
+<CodeWalkthrough
+  filename="scripts/learn_one_parameter.py"
+  code={String.raw`# Learn w in: words_in_answer ≈ w * words_in_question
+examples = [(5, 15), (8, 24), (10, 30), (3, 9)]  # (question_words, answer_words)
+
+w = 0.0             # the model's only parameter, starts knowing nothing
+learning_rate = 0.001
+
+for step in range(200):
+    gradient = 0.0
+    for x, y in examples:
+        prediction = w * x
+        error = prediction - y
+        gradient += 2 * error * x          # how the loss changes if w changes
+    w -= learning_rate * gradient / len(examples)
+
+print(f"learned w = {w:.2f}")                # ≈ 3.00
+print(f"prediction for 12 words: {w * 12:.0f}")`}
+  steps={[
+    { lines: "1-2", text: "Training data: input/output pairs. The hidden rule is 'answers are three times longer than questions', but the program isn't told that." },
+    { lines: "4-5", text: "One parameter, initialised to zero. The learning rate controls how big each correction is." },
+    { lines: "7-12", text: "For every example: predict, measure the error, and accumulate the gradient: the direction that would reduce the error." },
+    { lines: "13", text: "Nudge w against the gradient. Repeat 200 times and w converges to about 3.0. LLMs do exactly this with billions of parameters and trillions of tokens." },
+    { lines: "15-16", text: "Generalisation: the model predicts for an input it never saw (12) using the learned rule." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Run the script and confirm `w` approaches 3.
+2. Set `learning_rate = 0.05` and run again. Watch it diverge (numbers explode). Learning rates matter.
+3. Add a noisy example like `(6, 40)` and observe that `w` becomes a compromise.
+4. Add **ADR-002** to `docs/decisions.md`: "Don't fine-tune in v1". Context: no labelled data, the knowledge changes often. Consequence: we rely on retrieval and prompting.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Thinking a model 'looks up' answers from its training data.", fix: "Training compresses patterns into parameters; the model generates, it doesn't retrieve, unless you add retrieval." },
+    { mistake: "Reaching for fine-tuning to teach the model new facts.", fix: "Facts change; retrieval supplies current knowledge more cheaply and transparently." },
+    { mistake: "Judging a model only on examples it was trained or tuned on.", fix: "Evaluate on held-out data. You'll build such a test set in Phase 7." },
+    { mistake: "Assuming bigger always means better for your task.", fix: "Measure on your own tasks; smaller or cheaper settings are often good enough." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What does training adjust?", options: ["The training data", "The model's parameters", "The prompt", "The GPU"], answer: 1, explain: "Training changes parameter values to reduce the loss on examples." },
+    { q: "What's the key difference of deep learning versus classic ML?", options: ["It uses no data", "It learns its own features from raw data", "It can't generalise", "It is always smaller"], answer: 1, explain: "Deep networks learn representations themselves instead of relying on hand-designed features." },
+    { q: "Why does ADR-002 avoid fine-tuning in v1?", options: ["Fine-tuning is impossible", "The knowledge changes often and retrieval keeps it current without retraining", "Fine-tuned models can't answer questions", "It removes the need for evaluation"], answer: 1, explain: "Retrieval supplies up-to-date knowledge per request without costly, repeated training." }
+  ]}
+/>
+
+<Integration>
+
+ADR-002 is now in `docs/decisions.md`: your assistant will be built from a pretrained model plus retrieval, not training. Next, look inside the pretrained model you'll call: what an LLM actually does when it "answers".
+
+</Integration>

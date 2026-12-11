@@ -1,0 +1,149 @@
+---
+title: "Hallucinations"
+description: "Why models state false things confidently, and how to detect it."
+phase: "phase-07"
+order: 1
+duration: 20
+objectives:
+  - "Explain why hallucinations happen and which kinds matter in RAG"
+  - "Detect answer sentences that aren't supported by cited sources"
+  - "Choose responses to detected hallucinations: warn, retry or block"
+milestone: "Production-ready"
+---
+
+<What>
+
+You will learn why LLMs **hallucinate** (produce fluent, confident, false statements) and build `app/grounding_check.py`, which flags answer sentences that have no citation or whose cited source doesn't appear to support them.
+
+</What>
+
+<Why>
+
+Your RAG pipeline reduces hallucinations a lot, but not to zero: the model may blend sources, over-generalise, fill gaps from general knowledge, or cite the wrong chunk. In a company assistant, one confidently wrong policy answer can cost real money or trust. You can't prevent every hallucination, but you can detect many of them automatically and respond before users act on them.
+
+</Why>
+
+<Analogy title="Fact-checking a confident colleague">
+
+Some colleagues sound equally confident whether they know something or are guessing. A good editor doesn't judge by tone. They check each claim against the source the colleague cited, and flag sentences with no source, or with a source that says something else.
+
+</Analogy>
+
+<Technical>
+
+- **Why it happens**: models generate plausible continuations. Without strong evidence in context, plausible and true can diverge, and the style stays confident either way.
+- **Kinds that matter in RAG**:
+  - Unsupported claims: no source says it.
+  - Misattribution: the cited source says something different.
+  - Over-generalisation: a rule for one group stated as universal.
+  - Outdated knowledge: the model's training data contradicts the current document.
+- **Detection approaches**, from cheap to strong:
+  1. Citation coverage: every factual sentence must cite a source.
+  2. Lexical support: key words of the sentence appear in the cited source.
+  3. Model-graded faithfulness: a second model call judges whether each claim follows from the source (Phase 7's evaluation lessons).
+- **Responses**: show a warning, retry with stricter instructions, or replace the answer with "I'm not sure" for high-risk topics.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The first **Guardrails** module: it inspects answers after generation and before users see them.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/grounding_check.py"
+  code={String.raw`import re
+from dataclasses import dataclass, field
+
+from app.schemas import CitedAnswer
+
+CITATION = re.compile(r"\[(\d+)\]")
+SENTENCE = re.compile(r"(?<=[.!?])\s+")
+WORD = re.compile(r"[a-z0-9]{4,}")
+
+
+@dataclass
+class GroundingReport:
+    sentences: int
+    unsupported: list[str] = field(default_factory=list)
+
+    @property
+    def supported_ratio(self) -> float:
+        return 1.0 if self.sentences == 0 else 1 - len(self.unsupported) / self.sentences
+
+
+def check_grounding(answer: CitedAnswer, sources_text: dict[int, str], min_overlap: float = 0.3) -> GroundingReport:
+    sentences = [s for s in SENTENCE.split(answer.answer) if len(s.split()) >= 4]
+    report = GroundingReport(sentences=len(sentences))
+    for sentence in sentences:
+        cited = [int(n) for n in CITATION.findall(sentence) if int(n) in sources_text]
+        if not cited:
+            report.unsupported.append(sentence)
+            continue
+        words = set(WORD.findall(CITATION.sub("", sentence).lower()))
+        source_words = set(WORD.findall(" ".join(sources_text[n] for n in cited).lower()))
+        if words and len(words & source_words) / len(words) < min_overlap:
+            report.unsupported.append(sentence)
+    return report`}
+  steps={[
+    { lines: "6-8", text: "Patterns for citation markers, sentence boundaries, and 'content words' (four or more letters or digits, which skips most filler words)." },
+    { lines: "11-18", text: "The report: how many sentences were checked, which look unsupported, and the share that passed." },
+    { lines: "21-22", text: "Only check sentences long enough to make a claim; 'Yes.' or 'See below.' are skipped." },
+    { lines: "24-28", text: "Check 1, citation coverage: a sentence citing no valid source is unsupported." },
+    { lines: "29-32", text: "Check 2, lexical support: if fewer than 30% of the sentence's content words appear in its cited sources, flag it as possibly misattributed." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/rag.py (after resolving citations)"
+  code={String.raw`report = check_grounding(cited, {i: s.text for i, s in enumerate(sources, start=1)})
+if report.unsupported:
+    logger.warning("ungrounded sentences: %s", report.unsupported)
+    if report.supported_ratio < 0.5:
+        cited.confidence = "low"`}
+/>
+
+<Callout type="note">Lexical overlap is a cheap heuristic: paraphrases can fail it and copied words can pass it. Use it to flag answers for review and lower confidence, and use model-graded evaluation (lesson 5) to measure faithfulness properly.</Callout>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/grounding_check.py` and call it in `answer_question()`.
+2. Unit-test it: a sentence without a citation is flagged, a sentence copying its source passes, and a cited sentence about something unrelated is flagged.
+3. Ask ten real questions and review every flagged sentence. Are the flags right? Tune `min_overlap`.
+4. Commit: `git commit -m "Flag ungrounded answer sentences"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Assuming RAG eliminates hallucinations.", fix: "It reduces them; detection and evaluation are still required." },
+    { mistake: "Trusting confident wording.", fix: "Confidence of tone says nothing about correctness; check sources." },
+    { mistake: "Treating a heuristic check as proof.", fix: "Use it to flag and lower confidence; measure with stronger evaluations." },
+    { mistake: "Silently dropping flagged answers.", fix: "Log flags and decide a visible response: warn, retry or decline." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why do LLMs hallucinate?", options: ["They're programmed to lie", "They generate plausible text, which isn't always true", "They have no training data", "Network errors"], answer: 1, explain: "Plausibility and truth diverge when evidence is weak." },
+    { q: "A sentence cites [2], but source 2 is about something else. What is this?", options: ["A valid citation", "Misattribution", "A refusal", "Over-generalisation"], answer: 1, explain: "The cited source doesn't support the claim." },
+    { q: "What's the cheapest detection signal used here?", options: ["Human review", "Whether factual sentences carry valid citations", "Retraining", "A second LLM"], answer: 1, explain: "Citation coverage costs nothing to check." }
+  ]}
+/>
+
+<Integration>
+
+Answers are now checked for grounding before they leave the server. That check is one of several; next you'll organise them into a **guardrail pipeline**.
+
+</Integration>

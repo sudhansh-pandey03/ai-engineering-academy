@@ -1,0 +1,146 @@
+---
+title: "Function Calling"
+description: "Let the model ask your code to run a function."
+phase: "phase-03"
+order: 7
+duration: 25
+objectives:
+  - "Explain function calling: the model requests, your code executes"
+  - "Write precise tool definitions with names, descriptions and JSON Schemas"
+  - "Use strict schemas so tool inputs always match your definitions"
+milestone: "Structured assistant"
+---
+
+<What>
+
+You will learn **function calling**: describing functions to the model so it can respond with a structured request to call one, with arguments, instead of plain text. You'll write the first definitions in `app/tool_schemas.py`.
+
+</What>
+
+<Why>
+
+A model on its own can only produce text from what it knows and what's in the prompt. With function calling it can say "I need to look up document 42" or "search for the expense policy", and your code does the work. This is how assistants reach live data and take actions, and it's the foundation of agents in Phase 6.
+
+</Why>
+
+<Analogy title="A manager with a team of specialists">
+
+The model is a manager who can't leave the office, but has a directory of specialists with clear job descriptions. When a question needs a specialist, the manager fills in a request slip ("Records team: fetch document 42"). Someone else carries out the work and brings back the result. The manager never touches the filing cabinet; they only write slips.
+
+</Analogy>
+
+<Technical>
+
+- A tool definition has a **name**, a **description** (when and why to use it) and an **input schema** (JSON Schema for the arguments).
+- The model **never executes anything**. It returns a `tool_use` content block with the tool name and arguments; `stop_reason` is `tool_use`. Your code decides whether and how to run it.
+- **Descriptions are prompts.** Say what the tool does, when to use it, what it returns and its limits. Vague descriptions cause wrong or missing calls.
+- **Strict tool use** (`"strict": True` with `additionalProperties: false`) guarantees the arguments match your schema: no missing required fields, no wrong types.
+- Keep the tool set small and focused; overlapping tools confuse selection.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Tool definitions are part of the **Structured Output** contract: they define the structured requests the model may make. The Tool Registry in Phase 6 builds on them.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/tool_schemas.py"
+  code={String.raw`LIST_DOCUMENTS = {
+    "name": "list_documents",
+    "description": (
+        "List the titles and ids of documents in the knowledge base. "
+        "Use this when the user asks what documents or topics are available."
+    ),
+    "strict": True,
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "tag": {
+                "type": "string",
+                "description": "Optional tag to filter by, for example 'hr' or 'it'. Use an empty string for all documents.",
+            }
+        },
+        "required": ["tag"],
+        "additionalProperties": False,
+    },
+}
+
+GET_DOCUMENT = {
+    "name": "get_document",
+    "description": (
+        "Fetch the full text of one document by its id. Use this after "
+        "list_documents when you need a document's contents to answer."
+    ),
+    "strict": True,
+    "input_schema": {
+        "type": "object",
+        "properties": {"document_id": {"type": "string", "description": "The document id, e.g. 'handbook'."}},
+        "required": ["document_id"],
+        "additionalProperties": False,
+    },
+}
+
+TOOLS = [LIST_DOCUMENTS, GET_DOCUMENT]`}
+  steps={[
+    { lines: "1-6", text: "A name in snake_case and a description that says what the tool does and when to use it. The model chooses tools mostly from these descriptions." },
+    { lines: "7", text: "strict: True asks the API to guarantee the arguments match the schema exactly." },
+    { lines: "8-19", text: "The JSON Schema for the arguments. Strict schemas list every property as required and forbid extra ones; 'optional' is expressed with an empty-string convention explained in the description." },
+    { lines: "21-34", text: "The second tool, with a description that explains how the two tools work together." },
+    { lines: "36", text: "One list to pass as the tools parameter. Order doesn't matter; keeping it stable helps prompt caching." }
+  ]}
+/>
+
+What the model sends back when it wants a tool (abridged):
+
+<Code
+  lang="json"
+  filename="response.content"
+  code={String.raw`[
+  {"type": "text", "text": "Let me check which HR documents exist."},
+  {"type": "tool_use", "id": "toolu_01A...", "name": "list_documents", "input": {"tag": "hr"}}
+]`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/tool_schemas.py` with both definitions.
+2. Rewrite one description badly ("Gets docs") and list three ways the model might misuse it.
+3. Design (on paper) a third tool, `get_policy_owner`, with a name, a description and a strict schema.
+4. Commit: `git commit -m "Define first tool schemas"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Believing the model runs your function.", fix: "The model only requests a call; your code validates and executes it." },
+    { mistake: "One-line, vague tool descriptions.", fix: "Describe purpose, when to use it, inputs and outputs." },
+    { mistake: "Loose schemas with optional everything.", fix: "Use strict schemas with additionalProperties false." },
+    { mistake: "Many overlapping tools.", fix: "A few distinct tools with clear boundaries are chosen more reliably." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Who executes a function the model 'calls'?", options: ["The model provider", "Your application code", "The user's browser", "Nobody"], answer: 1, explain: "The model returns a tool_use request; your code runs the function." },
+    { q: "Which stop_reason indicates the model wants a tool?", options: ["end_turn", "tool_use", "max_tokens", "refusal"], answer: 1, explain: "stop_reason tool_use means the response contains tool requests." },
+    { q: "What does strict: True provide?", options: ["Faster calls", "Arguments guaranteed to match the input schema", "Automatic execution", "Free tool calls"], answer: 1, explain: "Strict tool use enforces the schema on generated arguments." }
+  ]}
+/>
+
+<Integration>
+
+`app/tool_schemas.py` describes two tools the model may request. Next you'll complete the round trip: execute the requested tool and send the result back.
+
+</Integration>

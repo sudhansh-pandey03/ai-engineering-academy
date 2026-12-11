@@ -1,0 +1,134 @@
+---
+title: "Chunking Strategies"
+description: "Split documents into retrievable pieces of the right size."
+phase: "phase-04"
+order: 4
+duration: 25
+objectives:
+  - "Explain why documents are split into chunks before embedding"
+  - "Compare fixed-size, structural and sentence-aware chunking"
+  - "Implement a paragraph- and sentence-aware chunker with a size limit"
+milestone: "Searchable knowledge"
+---
+
+<What>
+
+You will learn why and how to split documents into **chunks** (passages of a few hundred words, each embedded separately) and write `chunk_text()` in `app/chunking.py`.
+
+</What>
+
+<Why>
+
+One vector for a whole handbook is a blurry average of forty topics; it matches nothing well. And even if you found the right document, sending all of it to the model wastes tokens. Chunking lets retrieval find *the paragraph* that answers the question. Chunk quality is one of the biggest influences on RAG quality, and it's entirely under your control.
+
+</Why>
+
+<Analogy title="Index cards for a textbook">
+
+To study a textbook, you don't memorise it as one blob. You make index cards, each holding one idea. Cards that are too small lose their context ("Yes, but only after 6 months"). Cards that are too big mix several ideas and are hard to find. Good cards follow the book's own structure: one section or paragraph each.
+
+</Analogy>
+
+<Technical>
+
+- **Chunk size** trades precision against context. Small chunks match precisely but may lack context; large chunks keep context but dilute the embedding and cost more tokens. A few hundred to around a thousand characters is a common starting point. Measure, don't guess.
+- **Fixed-size** chunking (every N characters) is simple but cuts sentences and ideas in half.
+- **Structural** chunking splits on the document's own boundaries: headings, paragraphs, list items.
+- **Sentence-aware** chunking packs whole sentences up to a size limit.
+- A good default **combines** them: split on paragraphs, pack paragraphs into chunks up to a limit, and split any paragraph that's too long by sentences.
+- Embedding models have an input limit (for `all-MiniLM-L6-v2`, text beyond about 256 word pieces is truncated), another reason to keep chunks modest.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+A new component: the **Chunker**. In Phase 5 the ingestion pipeline will run every parsed document through it.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/chunking.py"
+  code={String.raw`import re
+
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def split_units(text: str, max_chars: int) -> list[str]:
+    """Paragraphs, with oversized paragraphs split into sentences."""
+    units: list[str] = []
+    for paragraph in re.split(r"\n\s*\n", text):
+        paragraph = paragraph.strip()
+        if not paragraph:
+            continue
+        if len(paragraph) <= max_chars:
+            units.append(paragraph)
+        else:
+            units.extend(s for s in SENTENCE_END.split(paragraph) if s)
+    return units
+
+
+def chunk_text(text: str, max_chars: int = 800) -> list[str]:
+    chunks: list[str] = []
+    current = ""
+    for unit in split_units(text, max_chars):
+        candidate = f"{current}\n\n{unit}" if current else unit
+        if len(candidate) <= max_chars:
+            current = candidate
+        else:
+            if current:
+                chunks.append(current)
+            current = unit[:max_chars]
+    if current:
+        chunks.append(current)
+    return chunks`}
+  steps={[
+    { lines: "3", text: "A simple sentence boundary: whitespace preceded by . ! or ?. Good enough for policy documents; use a proper sentence splitter for messy text." },
+    { lines: "6-17", text: "Breaks the text into units: paragraphs (separated by blank lines), and for paragraphs longer than the limit, their sentences." },
+    { lines: "20-23", text: "Packs units into chunks greedily, keeping whole paragraphs together where possible." },
+    { lines: "24-26", text: "If the next unit still fits, add it to the current chunk, keeping the paragraph break." },
+    { lines: "27-30", text: "Otherwise close the current chunk and start a new one. A single sentence longer than the limit is cut as a last resort." },
+    { lines: "31-33", text: "Don't forget the final, partly filled chunk." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/chunking.py`.
+2. Chunk a long text (paste a public policy page or a Wikipedia article into a file) at `max_chars` 300, 800 and 1500. Count chunks and read a few at each size.
+3. Test: no chunk exceeds `max_chars`, no chunk is empty, and joining all chunks loses no words.
+4. Commit: `git commit -m "Add paragraph-aware chunker"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Embedding whole documents as single vectors.", fix: "Chunk them so each vector represents one focused passage." },
+    { mistake: "Cutting every N characters regardless of structure.", fix: "Respect paragraphs and sentences." },
+    { mistake: "Picking a chunk size once and never testing it.", fix: "Evaluate retrieval quality at a few sizes on real questions." },
+    { mistake: "Chunks larger than the embedding model's input limit.", fix: "Text beyond the limit is silently truncated; keep chunks within it." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why chunk documents before embedding?", options: ["Vector databases require it", "Focused passages match questions precisely and reduce tokens sent to the model", "To compress files", "To remove duplicates"], answer: 1, explain: "One vector per focused passage gives precise retrieval and smaller prompts." },
+    { q: "What's the risk of very small chunks?", options: ["Higher precision", "They lose surrounding context needed to understand them", "They can't be embedded", "None"], answer: 1, explain: "Tiny chunks may be meaningless on their own." },
+    { q: "What does the chunker do with an oversized paragraph?", options: ["Drops it", "Splits it into sentences", "Keeps it whole", "Raises an error"], answer: 1, explain: "split_units() splits long paragraphs by sentence boundaries." }
+  ]}
+/>
+
+<Integration>
+
+The **Chunker** splits documents along their natural structure. One problem remains: an answer that straddles two chunks gets split in half. Next: **overlap**.
+
+</Integration>

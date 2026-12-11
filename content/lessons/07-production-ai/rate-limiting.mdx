@@ -1,0 +1,167 @@
+---
+title: "Rate Limiting"
+description: "Protect your service and your budget from bursts."
+phase: "phase-07"
+order: 9
+duration: 20
+objectives:
+  - "Explain why AI endpoints need rate limits"
+  - "Implement a token-bucket limiter keyed per client"
+  - "Return 429 responses with Retry-After, and weigh expensive endpoints"
+milestone: "Production-ready"
+---
+
+<What>
+
+You will build `app/rate_limit.py`: a **token-bucket** rate limiter that gives each client a burst allowance which refills over time, applied as a FastAPI dependency. Over-limit requests get `429 Too Many Requests` with a `Retry-After` header.
+
+</What>
+
+<Why>
+
+Every `/ask` call costs real money and holds resources for seconds. A script hammering your endpoint (malicious or just buggy) can exhaust your model provider's rate limits for everyone, slow the service down and run up a large bill. Rate limits keep usage fair, predictable and affordable.
+
+</Why>
+
+<Analogy title="Tokens at an arcade">
+
+Each player gets a cup that holds up to 10 tokens, topped up by one token every few seconds. Every game costs a token; the expensive game costs five. A player can play a quick burst, but can't monopolise the machines all day. That's a token bucket.
+
+</Analogy>
+
+<Technical>
+
+- **Token bucket**: a bucket with a capacity (the maximum burst) refills at a steady rate. Each request takes tokens. If there aren't enough, the request is rejected with how long to wait.
+- **Keys**: rate-limit per client: an API key or user id if you have one, otherwise the IP address. Behind a proxy, the client IP comes from a trusted forwarding header, not the proxy's address.
+- **Weighted costs**: an agent run (many model calls) should cost more than a single `/ask`.
+- **Responses**: `429` with `Retry-After` (in seconds) tells well-behaved clients exactly when to retry.
+- **Scope**: an in-process limiter works for one server. With several instances, keep buckets in shared storage (for example Redis).
+- **Upstream limits**: your model provider limits you too. Your own limits should keep you comfortably below them. The SDK retries 429s from the provider a few times automatically.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+A new component: **Performance**. Rate limiting is its first job: protecting the API before any expensive work starts.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/rate_limit.py"
+  code={String.raw`import time
+from dataclasses import dataclass, field
+from threading import Lock
+
+from fastapi import HTTPException, Request
+
+
+@dataclass
+class TokenBucket:
+    capacity: float
+    refill_per_second: float
+    tokens: float = field(init=False)
+    updated: float = field(default_factory=time.monotonic)
+
+    def __post_init__(self) -> None:
+        self.tokens = self.capacity
+
+    def take(self, cost: float) -> float:
+        """Take tokens. Returns 0 if allowed, otherwise the seconds to wait."""
+        now = time.monotonic()
+        self.tokens = min(self.capacity, self.tokens + (now - self.updated) * self.refill_per_second)
+        self.updated = now
+        if self.tokens >= cost:
+            self.tokens -= cost
+            return 0.0
+        return (cost - self.tokens) / self.refill_per_second
+
+
+class RateLimiter:
+    def __init__(self, capacity: int = 10, per_minute: int = 10) -> None:
+        self.capacity, self.rate = capacity, per_minute / 60
+        self.buckets: dict[str, TokenBucket] = {}
+        self.lock = Lock()
+
+    def check(self, key: str, cost: float = 1.0) -> None:
+        with self.lock:
+            bucket = self.buckets.setdefault(key, TokenBucket(self.capacity, self.rate))
+            wait = bucket.take(cost)
+        if wait:
+            raise HTTPException(429, "Too many requests. Please slow down.", headers={"Retry-After": str(int(wait) + 1)})
+
+
+limiter = RateLimiter(capacity=10, per_minute=10)
+
+
+def client_key(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def limit(cost: float = 1.0):
+    def dependency(request: Request) -> None:
+        limiter.check(client_key(request), cost)
+    return dependency`}
+  steps={[
+    { lines: "8-16", text: "A bucket starts full. time.monotonic() is used because it never jumps backwards, unlike wall-clock time." },
+    { lines: "18-22", text: "Refill based on elapsed time, capped at capacity." },
+    { lines: "23-26", text: "Enough tokens: take them and allow. Otherwise, compute exactly how long until there will be enough." },
+    { lines: "29-33", text: "One bucket per client key. 10 requests of burst, refilling at 10 per minute." },
+    { lines: "35-40", text: "The lock makes bucket updates safe across worker threads. Over-limit requests get 429 with Retry-After." },
+    { lines: "46-47", text: "The client key: here the IP address. Use the user or API key when you have authentication." },
+    { lines: "50-53", text: "A dependency factory, so each route can declare its own cost." }
+  ]}
+/>
+
+<Code
+  filename="knowledge-assistant/app/main.py (changes)"
+  code={String.raw`from app.rate_limit import limit
+
+@app.post("/ask", response_model=CitedAnswer, dependencies=[Depends(limit(1))])
+async def ask(...): ...
+
+@app.post("/agent/runs", dependencies=[Depends(limit(5))])
+async def agent_run(...): ...`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/rate_limit.py` and apply it to `/ask`, `/ask/stream`, `/agent/runs` and `/documents/upload` with sensible costs.
+2. Send 12 rapid requests to `/ask` (a small loop with `httpx`). The last two should get 429 with `Retry-After`.
+3. Unit-test `TokenBucket` by passing fake times: patch `time.monotonic` to step forward and check refills.
+4. Note in `docs/decisions.md` that buckets live in memory and the plan for multi-instance deployments.
+5. Commit: `git commit -m "Token-bucket rate limiting"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "No rate limits on paid AI endpoints.", fix: "Limit per client before any expensive work." },
+    { mistake: "The same cost for cheap and expensive endpoints.", fix: "Weight costs by the work an endpoint does." },
+    { mistake: "429 without Retry-After.", fix: "Tell clients exactly when to retry." },
+    { mistake: "Keying on the proxy's IP address.", fix: "Use the real client identity from trusted headers or authentication." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "In a token bucket, what does capacity control?", options: ["The refill rate", "The maximum burst of requests", "Response size", "Model choice"], answer: 1, explain: "A full bucket allows a burst up to its capacity." },
+    { q: "Which status code signals a rate limit?", options: ["400", "403", "429", "503"], answer: 2, explain: "429 Too Many Requests." },
+    { q: "Why is this limiter not enough for multiple server instances?", options: ["It's too slow", "Each instance has its own in-memory buckets", "It doesn't support IPs", "429 is wrong"], answer: 1, explain: "Shared limits need shared storage." }
+  ]}
+/>
+
+<Integration>
+
+The **Performance** component now protects the API with per-client, weighted rate limits. Next you'll avoid repeating expensive work: **caching**.
+
+</Integration>

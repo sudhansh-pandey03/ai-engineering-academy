@@ -1,0 +1,176 @@
+---
+title: "Document Ingestion"
+description: "Accept uploads and run them through a repeatable pipeline."
+phase: "phase-05"
+order: 2
+duration: 25
+objectives:
+  - "Accept file uploads safely with type and size limits"
+  - "Give documents stable ids derived from their content"
+  - "Structure ingestion as a pipeline of small, testable steps"
+milestone: "Document Q&A"
+---
+
+<What>
+
+You will create `app/ingest.py` with `ingest_document()`, the pipeline entry point, and expose it as `POST /documents/upload`. The first version handles plain text; the next lessons plug in PDF parsing, cleaning, page-aware chunking and batched embedding.
+
+</What>
+
+<Why>
+
+Uploads are where untrusted data enters your system: huge files, wrong types, duplicates, malicious content. A pipeline with clear validation, stable ids and separate steps is easy to test, safe to re-run, and easy to extend with new file types later.
+
+</Why>
+
+<Analogy title="A mailroom">
+
+A company mailroom checks every parcel (size, sender, contents), stamps it with a tracking number, and routes it through fixed stations: open, sort, file. If the same parcel arrives twice, the tracking number shows it's a duplicate. Each station does one job, and a problem at one station is easy to find.
+
+</Analogy>
+
+<Technical>
+
+- FastAPI receives files as `UploadFile`; this requires the `python-multipart` package.
+- **Validate before processing**: allowed extensions (`.pdf`, `.txt`, `.md`), maximum size, and non-empty content. Reject early with 400 or 413.
+- **Content-addressed ids**: a hash (SHA-256) of the file bytes gives the same id for the same file. Re-uploading updates instead of duplicating.
+- **Pipeline structure**: one function per step, each taking and returning plain data. Steps are unit-testable, and failures name the step that broke.
+- Parsing and embedding are CPU-bound. Run ingestion in a worker thread so the server stays responsive. Large-scale systems move it to a background job queue.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+A new component: **Ingestion**. It owns the path from uploaded bytes to stored, searchable chunks.
+
+</Architecture>
+
+<CodeSection>
+
+Install and pin `python-multipart==0.0.20` for file uploads.
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/ingest.py"
+  code={String.raw`import hashlib
+from dataclasses import dataclass
+from pathlib import Path
+
+from app.chunking import chunk_text
+from app.embeddings import embed_texts
+from app.vector_store import VectorStore
+
+ALLOWED_EXTENSIONS = {".pdf", ".txt", ".md"}
+MAX_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+class IngestError(ValueError):
+    pass
+
+
+@dataclass
+class IngestResult:
+    document_id: str
+    filename: str
+    chunks: int
+
+
+def document_id_for(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def validate_upload(filename: str, data: bytes) -> None:
+    if Path(filename).suffix.lower() not in ALLOWED_EXTENSIONS:
+        raise IngestError("Only PDF, TXT and MD files are supported.")
+    if not data:
+        raise IngestError("The file is empty.")
+    if len(data) > MAX_BYTES:
+        raise IngestError("The file is larger than 10 MB.")
+
+
+def ingest_document(filename: str, data: bytes, store: VectorStore) -> IngestResult:
+    validate_upload(filename, data)
+    document_id = document_id_for(data)
+    text = data.decode("utf-8", errors="replace")  # replaced by real parsing next lesson
+    chunks = chunk_text(text)
+    store.upsert(
+        ids=[f"{document_id}:{i}" for i in range(len(chunks))],
+        texts=chunks,
+        embeddings=embed_texts(chunks),
+        metadatas=[{"document_id": document_id, "filename": filename, "chunk": i} for i in range(len(chunks))],
+    )
+    return IngestResult(document_id=document_id, filename=filename, chunks=len(chunks))`}
+  steps={[
+    { lines: "9-10", text: "Limits are constants at the top of the module, easy to find and change." },
+    { lines: "13-14", text: "A dedicated error type for problems with the user's file, so the route can map it to 400." },
+    { lines: "17-21", text: "What ingestion reports back: the id, the filename and how many chunks were stored." },
+    { lines: "24-25", text: "The id is the first 16 hex characters of the file's SHA-256 hash. The same bytes always get the same id." },
+    { lines: "28-34", text: "Validation runs before any processing: extension, emptiness and size." },
+    { lines: "37-41", text: "The pipeline: validate, assign an id, extract text (a temporary UTF-8 decode, replaced by real parsing next lesson), chunk." },
+    { lines: "42-48", text: "Embed and upsert with deterministic ids, then return a summary." }
+  ]}
+/>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/main.py (addition)"
+  code={String.raw`from fastapi import File, UploadFile
+from fastapi.concurrency import run_in_threadpool
+
+from app.ingest import MAX_BYTES, IngestError, ingest_document
+
+
+@app.post("/documents/upload", status_code=201)
+async def upload_document(file: UploadFile = File(...)) -> dict:
+    data = await file.read(MAX_BYTES + 1)
+    try:
+        result = await run_in_threadpool(ingest_document, file.filename or "upload", data, store)
+    except IngestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"document_id": result.document_id, "filename": result.filename, "chunks": result.chunks}`}
+  steps={[
+    { lines: "7-8", text: "An upload endpoint that returns 201 Created. File(...) makes the file required." },
+    { lines: "9", text: "Read at most one byte more than the limit, enough to detect oversized files without reading a huge upload into memory." },
+    { lines: "11", text: "Ingestion is CPU-heavy (parsing, embedding), so it runs in a worker thread instead of blocking the event loop." },
+    { lines: "12-14", text: "User-caused problems become a 400 with a clear message; success returns the summary." }
+  ]}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Install `python-multipart`, then create `app/ingest.py` and the upload route.
+2. Upload a `.txt` file through `/docs`, then search for its content with `/search`.
+3. Upload the same file twice: same `document_id`, same chunk count.
+4. Try a `.exe` file and an empty file, and confirm the 400 responses.
+5. Commit: `git commit -m "Add document upload and ingestion"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Trusting the file extension or size the client claims.", fix: "Check the actual bytes you received, and cap how much you read." },
+    { mistake: "Random ids for documents.", fix: "Content hashes make re-uploads idempotent." },
+    { mistake: "One giant ingest function.", fix: "Split it into named steps you can test and time individually." },
+    { mistake: "Running CPU-heavy ingestion directly in an async route.", fix: "Use a worker thread or a background job." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why derive the document id from a hash of the file?", options: ["It's shorter", "The same file always gets the same id, so re-uploads don't duplicate", "It encrypts the file", "Chroma requires it"], answer: 1, explain: "Content addressing makes ingestion idempotent." },
+    { q: "Which check belongs before parsing?", options: ["Reranking", "File type and size validation", "Citation formatting", "Token counting"], answer: 1, explain: "Reject bad input before spending any work on it." },
+    { q: "Why run ingestion with run_in_threadpool?", options: ["It's faster to write", "Parsing and embedding are CPU-bound and would block the event loop", "UploadFile requires it", "To use the GPU"], answer: 1, explain: "Blocking work in an async handler stalls every other request." }
+  ]}
+/>
+
+<Integration>
+
+`POST /documents/upload` turns a text file into searchable chunks. Real company knowledge lives in PDFs, though. Next: **document parsing**.
+
+</Integration>

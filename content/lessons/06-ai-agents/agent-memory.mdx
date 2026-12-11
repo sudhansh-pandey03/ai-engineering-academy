@@ -1,0 +1,161 @@
+---
+title: "Agent Memory"
+description: "Short-term conversation state and long-term notes."
+phase: "phase-06"
+order: 5
+duration: 25
+objectives:
+  - "Distinguish short-term (conversation) memory from long-term memory"
+  - "Implement token-bounded conversation history per session"
+  - "Persist small notes safely, with validated session ids"
+milestone: "Controlled agent"
+---
+
+<What>
+
+You will create `app/memory.py` with `ConversationMemory`: per-session conversation history kept within a token budget, plus a short list of saved notes that persists between sessions.
+
+</What>
+
+<Why>
+
+Models are stateless: without memory, "and what about part-time staff?" means nothing, because the previous question is gone. But memory has costs: every remembered token is re-sent and billed, old context can confuse new questions, and stored conversations are personal data. Good memory is bounded, deliberate and safe.
+
+</Why>
+
+<Analogy title="A notepad and a filing cabinet">
+
+During a meeting you keep a notepad: recent points, crossed out when the page fills (short-term memory). Important conclusions go into the filing cabinet as short, labelled notes (long-term memory). You don't file a transcript of every meeting, only what you'll need again.
+
+</Analogy>
+
+<Technical>
+
+- **Short-term memory**: the recent conversation, re-sent with each request. Bound it with `trim_history()` from Phase 2.
+- **Store what matters**: the user's questions and the final answers, not every intermediate tool call. Tool results can be large and are cheap to re-fetch.
+- **Long-term memory**: a few compact notes (preferences, facts the user stated) injected into the prompt. Keep the list short; prune old notes.
+- **Session ids**: identify whose memory to load. Validate them strictly. An id used in a file path is a path-traversal risk.
+- **Privacy**: memory is user data. Tell users it exists, let them clear it, and don't store secrets.
+- Larger systems put memory in a database, and sometimes make it searchable with embeddings. The principles are the same.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+**Agent Memory** attaches to the **Agent Loop**: it supplies prior turns and notes when a run starts, and records the result when it ends.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/memory.py"
+  code={String.raw`import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from app.tokens import trim_history
+
+MEMORY_DIR = Path("data/memory")
+SESSION_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
+
+
+@dataclass
+class ConversationMemory:
+    session_id: str
+    history: list[dict] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    def messages_for(self, question: str, budget: int = 4000) -> list[dict]:
+        return trim_history(self.history + [{"role": "user", "content": question}], budget)
+
+    def add_turn(self, question: str, answer: str) -> None:
+        self.history += [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
+        self.history = self.history[-40:]
+
+    def remember(self, note: str) -> None:
+        note = note.strip()[:300]
+        if note and note not in self.notes:
+            self.notes = (self.notes + [note])[-20:]
+
+    def notes_block(self) -> str:
+        return "\n".join(f"- {n}" for n in self.notes) or "(none)"
+
+    def save(self) -> None:
+        MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+        data = {"history": self.history, "notes": self.notes}
+        (MEMORY_DIR / f"{self.session_id}.json").write_text(json.dumps(data))
+
+    @classmethod
+    def load(cls, session_id: str) -> "ConversationMemory":
+        if not SESSION_ID.fullmatch(session_id):
+            raise ValueError("Invalid session id")
+        path = MEMORY_DIR / f"{session_id}.json"
+        if not path.exists():
+            return cls(session_id)
+        data = json.loads(path.read_text())
+        return cls(session_id, data.get("history", []), data.get("notes", []))`}
+  steps={[
+    { lines: "8-9", text: "Memory files live under data/ (already git-ignored). Session ids are restricted to letters, digits and dashes." },
+    { lines: "12-16", text: "One memory per session: the conversation history and a list of notes." },
+    { lines: "18-19", text: "Short-term memory: the history plus the new question, trimmed to a token budget, newest first." },
+    { lines: "21-23", text: "Store only questions and final answers, and cap the stored history." },
+    { lines: "25-28", text: "Long-term notes: short, de-duplicated, and capped at 20." },
+    { lines: "30-31", text: "Notes as a bullet list for the system prompt." },
+    { lines: "33-36", text: "Persist as JSON. A real deployment would use a database; the interface stays the same." },
+    { lines: "38-46", text: "Validate the session id BEFORE building a path. Without this, an id like ../../app/config could read or overwrite files." }
+  ]}
+/>
+
+<Code
+  filename="Using memory in an agent run"
+  code={String.raw`memory = ConversationMemory.load(session_id)
+system = AGENT_SYSTEM_PROMPT + f"\n<user_notes>\n{memory.notes_block()}\n</user_notes>"
+result = await run_agent(client, memory.messages_for(task), registry, system=system)
+memory.add_turn(task, result.answer)
+memory.save()`}
+/>
+
+Adjust `run_agent()` to accept a starting `messages` list and an optional `system` prompt instead of only a task string.
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Create `app/memory.py` and add an optional `session_id` field to `AgentTask` (generate one with `uuid.uuid4()` if it's missing, and return it).
+2. Ask "What does the handbook say about leave?", then "And for part-time staff?" with the same session id. The second answer should follow on from the first.
+3. Add a `save_note` tool that calls `memory.remember()`, and ask the agent to "remember that I work in the Berlin office."
+4. Test that `ConversationMemory.load("../../etc/passwd")` raises `ValueError`.
+5. Add `DELETE /sessions/{session_id}` to clear a session's memory.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Unbounded history.", fix: "Trim to a token budget and cap stored turns." },
+    { mistake: "Storing every tool result in memory.", fix: "Store questions, answers and deliberate notes." },
+    { mistake: "Using unvalidated ids in file paths.", fix: "Validate against a strict pattern first." },
+    { mistake: "No way for users to clear their memory.", fix: "Provide a delete endpoint and say memory exists." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What is short-term memory in this design?", options: ["Model weights", "The recent conversation re-sent with each request", "The vector store", "Saved notes"], answer: 1, explain: "Recent turns, bounded by a token budget." },
+    { q: "Why validate the session id with a strict pattern?", options: ["Style", "It's used in a file path; arbitrary ids could cause path traversal", "To make it shorter", "Models need it"], answer: 1, explain: "User-controlled values in paths must be validated." },
+    { q: "Which should NOT be stored in long-term notes?", options: ["The user prefers short answers", "The user works in Berlin", "The user's password", "The user's team is Finance"], answer: 2, explain: "Never store secrets in memory." }
+  ]}
+/>
+
+<Integration>
+
+Agents now remember sessions within a budget, with safe persistence and user control. Next, you'll separate **deciding what to do** from **doing it**, with planning.
+
+</Integration>

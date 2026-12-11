@@ -1,0 +1,148 @@
+---
+title: "JSON"
+description: "The data format of every AI API, validated with Pydantic."
+phase: "phase-01"
+order: 5
+duration: 20
+objectives:
+  - "Read and write JSON and map it to Python types"
+  - "Serialise and parse JSON with the json module"
+  - "Define request and response schemas with Pydantic and see automatic validation"
+milestone: "Backend foundation"
+---
+
+<What>
+
+You will learn **JSON** (JavaScript Object Notation), the text format that carries data between almost every system you'll touch, and **Pydantic**, the library FastAPI uses to turn untrusted JSON into validated, typed Python objects.
+
+</What>
+
+<Why>
+
+LLM APIs take JSON in and send JSON back. Tool calls are JSON. Structured model outputs are JSON. Your own API speaks JSON. JSON arriving from the outside world is untrusted, though: fields can be missing, misspelled or the wrong type. Validating at the boundary means the rest of your code can trust its inputs, and that matters even more once a model is the one producing the JSON.
+
+</Why>
+
+<Analogy title="A shipping form with a strict clerk">
+
+JSON is a standard shipping form: everyone agrees on the boxes and how to fill them in. Pydantic is the clerk at the counter who checks every form before accepting the parcel: the weight must be a number, the address is required. A wrong form is handed back immediately with a note saying exactly which box is wrong, so it never reaches the warehouse.
+
+</Analogy>
+
+<Technical>
+
+- JSON types: object (→ `dict`), array (→ `list`), string (→ `str`), number (→ `int`/`float`), `true`/`false` (→ `True`/`False`), `null` (→ `None`).
+- JSON requires **double quotes** and has no comments, trailing commas, dates or sets.
+- `json.dumps(obj)` serialises Python to a JSON string; `json.loads(text)` parses a string to Python.
+- A **Pydantic model** declares fields with types and constraints. `Model.model_validate(data)` checks data and raises `ValidationError` with precise messages.
+- In FastAPI, a parameter typed as a Pydantic model is read from the JSON request body and validated automatically; invalid bodies get a **422** response before your function runs.
+- `response_model` validates and documents what you send back, and strips fields you didn't declare.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+Schemas sit on the **API Server**'s boundary. Everything that enters or leaves your service passes through them, and Phase 3 reuses the same technique to validate the model's own output.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/schemas.py"
+  code={String.raw`from pydantic import BaseModel, Field
+
+
+class DocumentSummary(BaseModel):
+    id: str
+    title: str
+    words: int
+
+
+class DocumentCreate(BaseModel):
+    id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9-]+$")
+    title: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1)
+
+
+class Question(BaseModel):
+    question: str = Field(min_length=3, max_length=2000)
+    top_k: int = Field(default=4, ge=1, le=20)
+
+
+class Answer(BaseModel):
+    answer: str
+    sources: list[str] = []`}
+  steps={[
+    { lines: "1", text: "BaseModel is the parent of every schema; Field adds constraints and defaults." },
+    { lines: "4-7", text: "A response schema: what GET /documents returns per item. Declaring it documents your API and guarantees the shape." },
+    { lines: "10-13", text: "A request schema with rules: ids must be lowercase slugs (the regex), titles 1–200 characters. Bad input is rejected with a 422 before your code runs." },
+    { lines: "16-18", text: "The Question schema for the future POST /ask. top_k defaults to 4 and must be between 1 and 20 (ge = greater or equal, le = less or equal)." },
+    { lines: "21-23", text: "The Answer schema your assistant will return. sources defaults to an empty list, so callers can always iterate over it." }
+  ]}
+/>
+
+Wire the schemas into `app/main.py`:
+
+<Code
+  filename="knowledge-assistant/app/main.py (excerpt)"
+  code={String.raw`from app.schemas import DocumentCreate, DocumentSummary
+
+
+@app.get("/documents", response_model=list[DocumentSummary])
+def list_documents() -> list[DocumentSummary]:
+    return [DocumentSummary(id=d.id, title=d.title, words=d.word_count()) for d in library.all()]
+
+
+@app.post("/documents", response_model=DocumentSummary, status_code=201)
+def create_document(body: DocumentCreate) -> DocumentSummary:
+    doc = Document(id=body.id, title=body.title, text=body.text)
+    try:
+        library.add(doc)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return DocumentSummary(id=doc.id, title=doc.title, words=doc.word_count())`}
+/>
+
+`body: DocumentCreate` tells FastAPI to parse and validate the JSON body. A duplicate id becomes **409 Conflict**, and a successful create returns **201 Created**.
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Save `app/schemas.py` and update `app/main.py` as shown (keep `/health` and `GET /documents/document_id`).
+2. In `/docs`, call `POST /documents` with a valid body and check you get 201.
+3. Send `"id": "Bad ID!"` and read the 422 response: it names the field and the failed rule.
+4. In a Python shell: `import json; json.loads('[1, 2, 3]')` and `json.dumps(dict(ok=True))`, and notice how `True` becomes `true`.
+5. Try `Question.model_validate(dict(question="hi"))` and read the validation error (too short).
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Writing JSON with single quotes or trailing commas.", fix: "JSON requires double quotes and no trailing commas; use json.dumps to generate it." },
+    { mistake: "Trusting request bodies and indexing raw dicts.", fix: "Declare a Pydantic model so invalid data is rejected at the boundary with a clear 422." },
+    { mistake: "Returning internal objects with extra fields (like secrets) directly.", fix: "Use response_model so only declared fields are sent." },
+    { mistake: "Validating manually with chains of if statements.", fix: "Express rules declaratively with Field constraints; they are tested, documented and consistent." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What Python value does the JSON literal null become?", options: ["0", "False", "None", "\"null\""], answer: 2, explain: "null maps to None; true/false map to True/False." },
+    { q: "A client posts a body where top_k is 50 but the schema says le=20. What happens?", options: ["The value is clipped to 20", "FastAPI returns 422 before your function runs", "Your function receives 50", "The server crashes"], answer: 1, explain: "Pydantic validation fails and FastAPI responds 422 with details; your handler never sees invalid data." },
+    { q: "Why validate at the API boundary?", options: ["It makes JSON smaller", "So all internal code can trust its inputs", "Because Python requires it", "To avoid using HTTP"], answer: 1, explain: "Validating once at the edge means the rest of the system works with known-good, typed data." }
+  ]}
+/>
+
+<Integration>
+
+`app/schemas.py` defines the contract of your API, including the `Question` and `Answer` shapes you'll use when the LLM arrives in Phase 2. Next you'll make endpoints **async**, because AI calls are slow and your server must keep serving while it waits.
+
+</Integration>

@@ -1,0 +1,134 @@
+---
+title: "Similarity Metrics"
+description: "Cosine, dot product and Euclidean distance compared."
+phase: "phase-04"
+order: 8
+duration: 20
+objectives:
+  - "Compare cosine similarity, dot product and Euclidean distance"
+  - "Configure the vector store's distance metric explicitly"
+  - "Convert distances into intuitive similarity scores"
+milestone: "Searchable knowledge"
+---
+
+<What>
+
+You will compare the three common ways to measure vector closeness, configure your Chroma collection to use **cosine distance**, and convert results into a **similarity score** where higher means more relevant.
+
+</What>
+
+<Why>
+
+Chroma's default metric is squared Euclidean distance, not cosine. If you don't set the metric explicitly, scores won't mean what you think, thresholds behave strangely, and results can differ from your `top_k()` baseline. Choosing the metric on purpose avoids a class of silent retrieval bugs.
+
+</Why>
+
+<Analogy title="Measuring how close two cities are">
+
+Euclidean distance is the straight-line distance between two cities. Cosine similarity is the compass bearing from the centre of the country: two cities in the same direction count as similar even if one is much further out. Dot product mixes both direction and distance. For meaning, direction is what matters.
+
+</Analogy>
+
+<Technical>
+
+- **Cosine similarity**: the angle between vectors, ignoring length. Range −1 to 1; higher is more similar. The usual choice for text embeddings.
+- **Cosine distance** = 1 − cosine similarity. Range 0 to 2; lower is more similar. This is what Chroma returns when configured for cosine.
+- **Dot product**: equals cosine similarity for normalised vectors; otherwise also rewards longer vectors.
+- **Euclidean (L2) distance**: the straight-line distance. For normalised vectors it ranks results the same way as cosine, but its numbers are harder to interpret.
+- Chroma sets the metric **when a collection is created**, via the `hnsw:space` metadata key (`cosine`, `l2` or `ip`). Changing it later means creating a new collection and re-indexing.
+- Use the metric your embedding model was trained for; most sentence-transformers models expect cosine.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Vector Store** now speaks in similarity scores (higher is better), the same scale your Retriever and UI will use.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/vector_store.py (changes)"
+  code={String.raw`        self.collection = self.client.get_or_create_collection(
+            name=name,
+            metadata={
+                "hnsw:space": "cosine",
+                "embedding_model": settings.embedding_model,
+            },
+        )
+
+    def search(self, query_embedding: list[float], k: int = 5) -> list[dict]:
+        result = self.collection.query(
+            query_embeddings=[query_embedding],
+            n_results=k,
+            include=["documents", "metadatas", "distances"],
+        )
+        return [
+            {"id": id_, "text": text, "metadata": meta, "score": round(1 - dist, 4)}
+            for id_, text, meta, dist in zip(
+                result["ids"][0], result["documents"][0], result["metadatas"][0], result["distances"][0]
+            )
+        ]`}
+  steps={[
+    { lines: "1-7", text: "hnsw:space set to cosine when the collection is created. It can't be changed on an existing collection." },
+    { lines: "15-20", text: "Results now carry a score of 1 minus the cosine distance: cosine similarity, where higher means more relevant." }
+  ]}
+/>
+
+<Callout type="warning">Collections created in the previous lesson used the default L2 metric. Delete the `data/chroma` folder and re-run `scripts/index_notes.py` so the collection is recreated with cosine.</Callout>
+
+Check the store against your own baseline:
+
+<Code
+  filename="knowledge-assistant/scripts/check_scores.py"
+  code={String.raw`from app.embeddings import embed_query, embed_texts
+from app.similarity import cosine_similarity
+from app.vector_store import VectorStore
+
+store = VectorStore()
+query = embed_query("How many holidays do new starters get?")
+for hit in store.search(query, k=1):
+    manual = cosine_similarity(query, embed_texts([hit["text"]])[0])
+    print(hit["score"], round(manual, 4))   # the two numbers should match closely`}
+/>
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Update the collection metadata and `search()`, delete `data/chroma` and re-index.
+2. Run `check_scores.py` and confirm the store's score matches `cosine_similarity()`.
+3. For two normalised vectors, compute dot product, cosine similarity and Euclidean distance by hand (or in Python) and confirm the identity: L2² = 2 − 2 × cosine.
+4. Commit: `git commit -m "Use cosine similarity in vector store"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Relying on the database's default metric.", fix: "Set the metric explicitly when creating the collection." },
+    { mistake: "Treating distances as similarities.", fix: "Lower distance means closer; convert to a score if your code expects higher-is-better." },
+    { mistake: "Changing metric config on an existing collection.", fix: "Create a new collection and re-index." },
+    { mistake: "Mixing metrics between baseline and production.", fix: "Verify the store against a reference implementation." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "What does cosine distance 0 mean?", options: ["Unrelated", "Identical direction: maximally similar", "Opposite", "Error"], answer: 1, explain: "Cosine distance = 1 − similarity, so 0 means similarity 1." },
+    { q: "For normalised vectors, which metric equals cosine similarity?", options: ["Euclidean distance", "Dot product", "Manhattan distance", "None"], answer: 1, explain: "With unit lengths, dot product and cosine coincide." },
+    { q: "When is a Chroma collection's metric chosen?", options: ["At every query", "When the collection is created", "Automatically per document", "Never"], answer: 1, explain: "hnsw:space is fixed at creation time." }
+  ]}
+/>
+
+<Integration>
+
+Scores from the Vector Store are now cosine similarities that match your baseline. Next you'll narrow searches before ranking with **metadata filters**.
+
+</Integration>

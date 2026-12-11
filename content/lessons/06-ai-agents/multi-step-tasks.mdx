@@ -1,0 +1,160 @@
+---
+title: "Multi-step Tasks"
+description: "Carry state across steps and know when the task is done."
+phase: "phase-06"
+order: 8
+duration: 25
+objectives:
+  - "Track steps, tokens and progress across an agent run"
+  - "Enforce step and token budgets together"
+  - "End over-budget runs with a useful summary instead of nothing"
+milestone: "Controlled agent"
+---
+
+<What>
+
+You will give the agent loop a `RunState` that tracks steps, token usage and a progress log, enforces **both** a step and a token budget, and, when the budget runs out, asks the model for a final summary of what it found so far.
+
+</What>
+
+<Why>
+
+Real tasks take several steps, and some take more than you budgeted. A run that hits a limit and returns "I couldn't finish" throws away everything it learned. A run that reports "here's what I found, here's what's missing" is still valuable. And token budgets catch runs where a few steps pulled in huge amounts of text.
+
+</Why>
+
+<Analogy title="A consultant with a fixed number of hours">
+
+A consultant on a 10-hour contract keeps a timesheet and a log of what they did. If the work isn't finished at hour 10, a good one doesn't vanish: they write a handover note with findings, open questions and suggested next steps. The client paid for 10 hours and still gets value.
+
+</Analogy>
+
+<Technical>
+
+- **State across steps**: count model calls, sum `usage.input_tokens` and `usage.output_tokens` from every response, and log a short progress line per tool round.
+- **Two budgets**: steps (bounds latency) and total tokens (bounds cost). Stop when either runs out.
+- **Graceful wrap-up**: when the budget is exhausted, add the final tool results plus a wrap-up instruction in the same user message, and make one last call. The model can still technically request a tool, so fall back to a fixed message if no text comes back.
+- **Done detection**: the model signals completion by answering without requesting tools. Your instructions should tell it to stop as soon as the task is answered.
+- **Expose state**: returning the step count, tokens and progress makes runs debuggable and feeds the cost tracking in Phase 7.
+
+</Technical>
+
+<Visual />
+
+<Architecture>
+
+The **Agent Loop** becomes budget-aware and observable: every run reports its steps, tokens and progress.
+
+</Architecture>
+
+<CodeSection>
+
+<CodeWalkthrough
+  filename="knowledge-assistant/app/agent.py (rewritten core)"
+  code={String.raw`WRAP_UP = (
+    "You have reached the step or token budget for this task. Do not call more tools. "
+    "Summarise what you found so far, what is still missing, and how the user could continue."
+)
+
+
+@dataclass
+class RunState:
+    max_steps: int = 8
+    max_tokens: int = 60_000
+    steps: int = 0
+    tokens: int = 0
+    progress: list[str] = field(default_factory=list)
+
+    def record(self, usage) -> None:
+        self.steps += 1
+        self.tokens += usage.input_tokens + usage.output_tokens
+
+    def exhausted(self) -> bool:
+        return self.steps >= self.max_steps or self.tokens >= self.max_tokens
+
+
+def text_of(response) -> str:
+    return "".join(b.text for b in response.content if b.type == "text")
+
+
+async def run_agent(client, messages: list[dict], registry: dict[str, Tool], state: RunState | None = None, system: str = AGENT_SYSTEM_PROMPT) -> AgentResult:
+    state = state or RunState()
+    messages = list(messages)
+    definitions = [tool.definition() for tool in registry.values()]
+
+    async def call() -> object:
+        response = await client.messages.create(
+            model=settings.llm_model, max_tokens=settings.llm_max_tokens, system=system,
+            messages=messages, tools=definitions, output_config={"effort": settings.llm_effort},
+        )
+        state.record(response.usage)
+        return response
+
+    while True:
+        response = await call()
+        if response.stop_reason == "refusal":
+            return AgentResult("The request was declined.", state, "refusal")
+        if response.stop_reason != "tool_use":
+            return AgentResult(text_of(response), state, "done")
+        messages.append({"role": "assistant", "content": response.content})
+        results = await execute_tool_calls(response.content, registry)
+        state.progress.append(", ".join(b.name for b in response.content if b.type == "tool_use"))
+        if state.exhausted():
+            messages.append({"role": "user", "content": results + [{"type": "text", "text": WRAP_UP}]})
+            final = await call()
+            answer = text_of(final) or "I ran out of budget before I could summarise my progress."
+            return AgentResult(answer, state, "budget")
+        messages.append({"role": "user", "content": results})`}
+  steps={[
+    { lines: "1-4", text: "The wrap-up instruction: stop using tools and hand over what's known, what's missing and how to continue." },
+    { lines: "7-20", text: "RunState carries everything across steps: budgets, counters and a progress log. record() adds each response's real token usage." },
+    { lines: "23-24", text: "A helper that extracts the text blocks from a response." },
+    { lines: "27-30", text: "run_agent now starts from a messages list (so memory and resumed runs can supply history) and an optional RunState." },
+    { lines: "32-38", text: "One place that calls the model and records usage, so no call escapes the budget." },
+    { lines: "40-45", text: "The familiar exits: refusal, or a final answer." },
+    { lines: "46-48", text: "Execute tools and log a progress line, such as 'search_documents, search_documents'." },
+    { lines: "49-53", text: "Budget exhausted: send the last results plus the wrap-up instruction, make one final call, and return a summary marked 'budget'." },
+    { lines: "54", text: "Otherwise, continue the loop with the tool results." }
+  ]}
+/>
+
+`AgentResult` now holds `state` instead of separate counters. Return `steps`, `tokens` and `progress` from `/agent/runs`.
+
+</CodeSection>
+
+<Practice>
+
+<PracticeTask>
+
+1. Update `app/agent.py` and the `/agent/runs` response.
+2. Set `max_steps=2` and give a big research task. Read the wrap-up summary: is it useful?
+3. Set `max_tokens=3000` instead and watch the token budget trigger first.
+4. Write a test with a fake client that always requests a tool: the run must end with `stopped_because == "budget"` after exactly `max_steps + 1` calls.
+5. Commit: `git commit -m "Budgets and progress for agent runs"`.
+
+</PracticeTask>
+
+</Practice>
+
+<Mistakes
+  items={[
+    { mistake: "Only limiting steps.", fix: "Limit tokens too; a few huge steps can be expensive." },
+    { mistake: "Discarding partial work when the budget ends.", fix: "Ask for a wrap-up summary." },
+    { mistake: "Estimating usage instead of reading it.", fix: "Sum usage from each response." },
+    { mistake: "No progress information.", fix: "Log each round's tools; it's the first thing you'll need when debugging." }
+  ]}
+/>
+
+<KnowledgeCheck
+  questions={[
+    { q: "Why track both steps and tokens?", options: ["Duplication for safety only", "Steps bound latency; tokens bound cost, and either can run away independently", "The API requires both", "Tokens determine steps"], answer: 1, explain: "Different budgets protect against different failure modes." },
+    { q: "Where does the wrap-up instruction go?", options: ["In a new system prompt", "In the same user message as the final tool results", "In a separate assistant message", "Nowhere"], answer: 1, explain: "Tool results must come first in that user turn; the instruction can follow them." },
+    { q: "What does stopped_because 'budget' tell the user?", options: ["The answer is complete", "The run hit a limit and returned a progress summary", "The model refused", "A tool failed"], answer: 1, explain: "It signals a partial result with a handover." }
+  ]}
+/>
+
+<Integration>
+
+Agent runs are now budgeted end to end and always finish with something useful. Next you'll make **tool failures** visible, recoverable and bounded.
+
+</Integration>
